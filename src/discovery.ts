@@ -74,3 +74,87 @@ export function serverCard(base: string) {
     registry: { name: "io.github.glibey/onchain-signals", npm: "onchain-signals-mcp" },
   };
 }
+
+export function robotsTxt(base: string) {
+  return `User-agent: *\nAllow: /\n\n# Machine-readable descriptions\n# ${base}/llms.txt\n# ${base}/openapi.json\n# ${base}/.well-known/x402\n# ${base}/.well-known/mcp.json\n`;
+}
+
+/** Glama connector ownership/metadata file for remote MCP servers. */
+export function glamaJson() {
+  return { $schema: "https://glama.ai/mcp/schemas/connector.json", maintainers: [{ github: "glibey" }] };
+}
+
+/** A2A agent card: lets agent directories that speak A2A list us and point to MCP/HTTP. */
+export function agentCard(base: string) {
+  return {
+    protocolVersion: "0.3.0",
+    name: "Onchain Signals",
+    description: "Pay-per-call Polymarket intelligence for AI agents: trader win rates, smart money flow, whale trades, market movers. Paid per call in USDC on Base via x402. Connect over MCP or plain HTTP.",
+    url: `${base}/mcp`,
+    preferredTransport: "MCP",
+    additionalInterfaces: [
+      { url: `${base}/mcp`, transport: "MCP" },
+      { url: `${base}/openapi.json`, transport: "HTTP+JSON" },
+    ],
+    iconUrl: ICON,
+    documentationUrl: REPO,
+    version: VERSION,
+    provider: { organization: "onchain-signals", url: REPO },
+    capabilities: { streaming: false, pushNotifications: false },
+    securitySchemes: {},
+    defaultInputModes: ["application/json"],
+    defaultOutputModes: ["application/json"],
+    skills: Object.entries(TOOLS).map(([name, t]) => ({
+      id: name,
+      name: t.title,
+      description: `${t.description} Price: ${t.price} per call (x402, USDC on Base).`,
+      tags: ["polymarket", "prediction-markets", "x402"],
+    })),
+  };
+}
+
+/** OpenAPI 3.1 for the paid HTTP API. Every operation answers 402 until paid via x402. */
+export function openApi(base: string) {
+  const paths: Record<string, unknown> = {};
+  for (const [name, t] of Object.entries(TOOLS)) {
+    const path = httpPath(t.route);
+    const params = Object.entries(t.input).map(([k, s]) => {
+      const inPath = t.route.includes(`:${k}`);
+      const schema = z.toJSONSchema(s as z.ZodTypeAny) as Record<string, unknown>;
+      return {
+        name: k,
+        in: inPath ? "path" : "query",
+        required: inPath || !(s as z.ZodTypeAny).safeParse(undefined).success,
+        description: (s as z.ZodTypeAny).description ?? "",
+        schema: { ...schema, description: undefined },
+      };
+    });
+    paths[path] = {
+      get: {
+        operationId: name,
+        summary: t.title,
+        description: `${t.description} Price: ${t.price} per call, paid in USDC on Base via x402.`,
+        parameters: params,
+        "x-x402": { price: t.price, asset: "USDC", network: "eip155:8453" },
+        responses: {
+          "200": { description: "Result (JSON).", content: { "application/json": { example: t.example.output } } },
+          "402": { description: "Payment required. The PAYMENT-REQUIRED header carries the x402 payment requirements; pay and retry with a PAYMENT-SIGNATURE header." },
+          "404": { description: "Unknown market or wallet. Not charged." },
+          "502": { description: "Upstream error. Not charged." },
+        },
+      },
+    };
+  }
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "Onchain Signals",
+      version: VERSION,
+      description: "Pay-per-call Polymarket intelligence for AI agents. No API keys: each request is paid in USDC on Base via x402 (HTTP 402). Not financial advice; not affiliated with Polymarket.",
+      termsOfService: `${base}/terms`,
+    },
+    externalDocs: { url: REPO },
+    servers: [{ url: base }],
+    paths,
+  };
+}

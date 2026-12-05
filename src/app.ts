@@ -9,7 +9,7 @@ import type { Ledger } from "./payments.js";
 import { TOOLS } from "./tools.js";
 import { remoteMcp } from "./remote-mcp.js";
 import { TERMS } from "./terms.js";
-import { llmsTxt, serverCard } from "./discovery.js";
+import { agentCard, glamaJson, llmsTxt, openApi, robotsTxt, serverCard } from "./discovery.js";
 
 export type AppOptions = {
   payTo: string;
@@ -72,6 +72,25 @@ export function clientIp(c: Context, trust: AppOptions["trustProxy"] = "none") {
   }
 }
 
+/** JSON-RPC methods, tool names and client name of an MCP POST, read from a clone so the handler still gets the body. */
+export async function mcpSummary(req: Request): Promise<{ rpc?: string[]; tools?: string[]; client?: string } | undefined> {
+  if (Number(req.headers.get("content-length") ?? 0) > 64_000) return undefined;
+  try {
+    const body = await req.clone().json();
+    const msgs = (Array.isArray(body) ? body : [body]).filter((m) => m && typeof m === "object");
+    const rpc = msgs.map((m) => String(m.method ?? "response")).slice(0, 10);
+    const tools = msgs.filter((m) => m.method === "tools/call").map((m) => String(m.params?.name ?? "?").slice(0, 64));
+    const ci = msgs.find((m) => m.method === "initialize")?.params?.clientInfo;
+    return {
+      rpc,
+      ...(tools.length ? { tools } : {}),
+      ...(ci?.name ? { client: `${String(ci.name).slice(0, 64)}${ci.version ? `/${String(ci.version).slice(0, 32)}` : ""}` } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 const clamp = (v: string | undefined, def: number, lo: number, hi: number) => {
   const n = Number(v ?? def);
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : def;
@@ -82,12 +101,16 @@ export function createApp(o: AppOptions) {
   const log = o.log ?? ((l) => console.log(JSON.stringify(l)));
 
   // One JSON line per request: enough for uptime/error/revenue monitoring from logs.
+  // For /mcp it also records the JSON-RPC methods, called tools and client name, so real agents can be told apart from crawlers.
   app.use(async (c, next) => {
     const t0 = performance.now();
+    const rpc = c.req.method === "POST" && c.req.path === "/mcp" ? await mcpSummary(c.req.raw) : undefined;
     await next();
     log({
       ts: new Date().toISOString(), method: c.req.method, path: c.req.path, status: c.res.status,
       ms: Math.round(performance.now() - t0), paid: c.res.headers.has("payment-response"),
+      ua: c.req.header("user-agent")?.slice(0, 160) || undefined,
+      ...rpc,
     });
   });
 
@@ -130,6 +153,11 @@ export function createApp(o: AppOptions) {
   free.get("/llms.txt", (c) => c.text(llmsTxt(origin(c))));
   free.get("/.well-known/mcp.json", (c) => c.json(serverCard(origin(c))));
   free.get("/.well-known/mcp/server-card.json", (c) => c.json(serverCard(origin(c))));
+  free.get("/robots.txt", (c) => c.text(robotsTxt(origin(c))));
+  free.get("/openapi.json", (c) => c.json(openApi(origin(c))));
+  free.get("/.well-known/openapi.json", (c) => c.json(openApi(origin(c))));
+  free.get("/.well-known/glama.json", (c) => c.json(glamaJson()));
+  for (const p of ["/.well-known/agent-card.json", "/.well-known/agent.json"]) free.get(p, (c) => c.json(agentCard(origin(c))));
   free.get("/health", (c) => c.json({ ok: true, cache: { hits: pm.cache.hits, misses: pm.cache.misses } }));
   app.route("/", free);
 

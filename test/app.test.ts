@@ -23,12 +23,13 @@ function fakeFacilitator() {
 function setup(freeRatePerMin = 60) {
   const facilitator = fakeFacilitator();
   const ledger = new Ledger(":memory:");
-  const app = createApp({ payTo: PAY_TO, network: NETWORK, facilitator: facilitator as any, ledger, freeRatePerMin, trustProxy: "xff", log: () => {} });
+  const logged: any[] = [];
+  const app = createApp({ payTo: PAY_TO, network: NETWORK, facilitator: facilitator as any, ledger, freeRatePerMin, trustProxy: "xff", log: (l) => logged.push(l) });
   const appFetch = (input: RequestInfo | URL, init?: RequestInit) => app.request(input instanceof Request ? input : String(input), init);
   const payFetch = wrapFetchWithPaymentFromConfig(appFetch as typeof fetch, {
     schemes: [{ network: NETWORK, client: new ExactEvmScheme(payer) }],
   });
-  return { app, appFetch, facilitator, ledger, payFetch };
+  return { app, appFetch, facilitator, ledger, payFetch, logged };
 }
 
 const upstream = (ok: boolean) =>
@@ -158,6 +159,39 @@ describe("production hardening", () => {
     expect(card.tools.find((t: any) => t.name === "get_trader_profile").inputSchema.required).toEqual(["wallet"]);
   });
 
+  it("serves robots.txt, OpenAPI, Glama and A2A discovery files", async () => {
+    const { app } = setup();
+    expect(await (await app.request("http://local.test/robots.txt")).text()).toMatch(/User-agent: \*\nAllow: \//);
+    const oa = await (await app.request("http://local.test/openapi.json")).json();
+    expect(oa.openapi).toBe("3.1.0");
+    expect(oa.servers).toEqual([{ url: "http://local.test" }]);
+    expect(Object.keys(oa.paths)).toContain("/v1/trader/{wallet}");
+    const wallet = oa.paths["/v1/trader/{wallet}"].get.parameters.find((p: any) => p.name === "wallet");
+    expect(wallet).toMatchObject({ in: "path", required: true });
+    expect(oa.paths["/v1/whales"].get.parameters.find((p: any) => p.name === "min")).toMatchObject({ in: "query", required: false });
+    expect(oa.paths["/v1/whales"].get["x-x402"].price).toBe("$0.02");
+    expect((await (await app.request("/.well-known/glama.json")).json()).maintainers).toBeDefined();
+    const card = await (await app.request("http://local.test/.well-known/agent-card.json")).json();
+    expect(card.url).toBe("http://local.test/mcp");
+    expect(card.skills.map((s: any) => s.id)).toContain("get_smart_money");
+    expect((await app.request("/.well-known/agent.json")).status).toBe(200);
+  });
+
+  it("logs user agent, MCP methods, tool names and client name", async () => {
+    const lines: any[] = [];
+    const app = createApp({ payTo: PAY_TO, network: NETWORK, facilitator: fakeFacilitator() as any, log: (l) => lines.push(l), syncFacilitatorOnStart: false });
+    await app.request("/health", { headers: { "user-agent": "crawler/1.0" } });
+    expect(lines.at(-1)).toMatchObject({ path: "/health", ua: "crawler/1.0" });
+    expect(lines.at(-1).rpc).toBeUndefined();
+    const { mcpSummary } = await import("../src/app.js");
+    const post = (body: unknown) => new Request("http://x/mcp", { method: "POST", body: JSON.stringify(body) });
+    expect(await mcpSummary(post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "agent", version: "2" } } })))
+      .toEqual({ rpc: ["initialize"], client: "agent/2" });
+    expect(await mcpSummary(post([{ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_whale_trades" } }])))
+      .toEqual({ rpc: ["tools/call"], tools: ["get_whale_trades"] });
+    expect(await mcpSummary(new Request("http://x/mcp", { method: "POST", body: "not json" }))).toBeUndefined();
+  });
+
   it("advertises Bazaar discovery metadata in the 402", async () => {
     const { app } = setup();
     const res = await app.request("/v1/whales");
@@ -182,7 +216,7 @@ describe("remote MCP (/mcp)", () => {
 
   it("lists tools and pays per call", async () => {
     upstream(true);
-    const { appFetch, facilitator, ledger } = setup();
+    const { appFetch, facilitator, ledger, logged } = setup();
     const client = await mcpClient(appFetch);
     const listed = (await client.listTools()).tools;
     expect(listed.every((t: any) => t.annotations?.readOnlyHint === true)).toBe(true);
@@ -191,6 +225,8 @@ describe("remote MCP (/mcp)", () => {
       "analyze_market", "get_market_movers", "get_smart_money", "get_top_traders", "get_trader_profile", "get_whale_trades", "list_services",
     ]);
     const r = await client.callTool("get_whale_trades", { min: 20000 });
+    expect(logged.some((l) => l.tools?.includes("get_whale_trades"))).toBe(true);
+    expect(logged.some((l) => l.client?.startsWith("test-agent"))).toBe(true);
     expect(r.isError).toBeFalsy();
     expect(r.paymentMade).toBe(true);
     expect(facilitator.settle).toHaveBeenCalledTimes(1);
