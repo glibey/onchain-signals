@@ -9,6 +9,7 @@ import type { Ledger } from "./payments.js";
 import { TOOLS } from "./tools.js";
 import { remoteMcp } from "./remote-mcp.js";
 import { TERMS } from "./terms.js";
+import { freeTrial, TRIAL_HEADER } from "./trial.js";
 import { agentCard, glamaJson, llmsTxt, openApi, robotsTxt, serverCard } from "./discovery.js";
 
 export type AppOptions = {
@@ -20,6 +21,7 @@ export type AppOptions = {
   freeRatePerMin?: number; // per-IP limit on free endpoints
   trustProxy?: "none" | "xff" | "fly"; // where the client IP comes from
   syncFacilitatorOnStart?: boolean;
+  freeTrialPerDay?: number; // free paid-tool calls per client IP per UTC day (0 = off)
   log?: (line: Record<string, unknown>) => void;
 };
 
@@ -99,6 +101,7 @@ const clamp = (v: string | undefined, def: number, lo: number, hi: number) => {
 export function createApp(o: AppOptions) {
   const app = new Hono();
   const log = o.log ?? ((l) => console.log(JSON.stringify(l)));
+  const trial = o.freeTrialPerDay ? freeTrial(o.freeTrialPerDay) : undefined;
 
   // One JSON line per request: enough for uptime/error/revenue monitoring from logs.
   // For /mcp it also records the JSON-RPC methods, called tools and client name, so real agents can be told apart from crawlers.
@@ -109,6 +112,7 @@ export function createApp(o: AppOptions) {
     log({
       ts: new Date().toISOString(), method: c.req.method, path: c.req.path, status: c.res.status,
       ms: Math.round(performance.now() - t0), paid: c.res.headers.has("payment-response"),
+      trial: c.res.headers.has(TRIAL_HEADER) || undefined,
       ua: c.req.header("user-agent")?.slice(0, 160) || undefined,
       ...rpc,
     });
@@ -129,6 +133,8 @@ export function createApp(o: AppOptions) {
     disclaimer: "Data and analytics only, not financial advice. Source: Polymarket public APIs; not affiliated with Polymarket.",
     mcp: { endpoint: "/mcp", transport: "streamable-http", payment: "x402 per tool call", serverCard: "/.well-known/mcp.json", registry: "io.github.glibey/onchain-signals", npm: "onchain-signals-mcp" },
     llms: "/llms.txt",
+    openapi: "/openapi.json",
+    ...(trial ? { freeTrial: { callsPerDay: trial.perDay, scope: "per client IP, any paid tool, HTTP or MCP; only successful calls count", header: TRIAL_HEADER } } : {}),
     resources: Object.entries(CATALOG).map(([route, r]) => {
       const [method, path] = route.split(" ");
       return { method, path: path.replace(/:(\w+)/g, "{$1}"), ...r };
@@ -150,7 +156,7 @@ export function createApp(o: AppOptions) {
   free.get("/.well-known/x402", (c) => c.json(index()));
   free.get("/terms", (c) => c.text(TERMS));
   const origin = (c: Context) => new URL(c.req.url).origin;
-  free.get("/llms.txt", (c) => c.text(llmsTxt(origin(c))));
+  free.get("/llms.txt", (c) => c.text(llmsTxt(origin(c), trial?.perDay)));
   free.get("/.well-known/mcp.json", (c) => c.json(serverCard(origin(c))));
   free.get("/.well-known/mcp/server-card.json", (c) => c.json(serverCard(origin(c))));
   free.get("/robots.txt", (c) => c.text(robotsTxt(origin(c))));
@@ -206,11 +212,23 @@ export function createApp(o: AppOptions) {
         },
       ]),
     );
-    app.use(paymentMiddleware(routes as any, resourceServer, undefined, undefined, o.syncFacilitatorOnStart ?? true));
+    const pay = paymentMiddleware(routes as any, resourceServer, undefined, undefined, o.syncFacilitatorOnStart ?? true);
+    const paidPath = (p: string) => p.startsWith("/v1/");
+    app.use(async (c, next) => {
+      // Free trial: an unpaid request with quota left skips the paywall. A request that carries a payment always pays.
+      const key = clientIp(c, o.trustProxy);
+      const hasPayment = c.req.header("payment-signature") || c.req.header("x-payment");
+      if (trial && c.req.method === "GET" && paidPath(c.req.path) && !hasPayment && trial.remaining(key) > 0) {
+        await next();
+        if (c.res.status < 400) c.res.headers.set(TRIAL_HEADER, String(trial.consume(key)));
+        return;
+      }
+      return pay(c, next);
+    });
 
     // Remote MCP: the same tools, paid per call inside MCP.
-    const mcp = remoteMcp({ resourceServer, payTo: o.payTo, network: o.network, catalog: index });
-    app.all("/mcp", (c) => mcp(c.req.raw));
+    const mcp = remoteMcp({ resourceServer, payTo: o.payTo, network: o.network, catalog: index, trial });
+    app.all("/mcp", (c) => mcp(c.req.raw, clientIp(c, o.trustProxy)));
   }
 
   // Paid HTTP endpoints

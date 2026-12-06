@@ -202,6 +202,65 @@ describe("production hardening", () => {
   });
 });
 
+describe("free trial", () => {
+  function trialSetup(perDay = 2) {
+    const facilitator = fakeFacilitator();
+    const ledger = new Ledger(":memory:");
+    const logged: any[] = [];
+    const app = createApp({ payTo: PAY_TO, network: NETWORK, facilitator: facilitator as any, ledger, trustProxy: "xff", freeTrialPerDay: perDay, log: (l) => logged.push(l) });
+    const appFetch = (input: RequestInfo | URL, init?: RequestInit) => app.request(input instanceof Request ? input : String(input), init);
+    return { app, appFetch, facilitator, ledger, logged };
+  }
+  const ip = (a: string) => ({ headers: { "x-forwarded-for": a } });
+
+  it("serves a few free HTTP calls per IP, then answers 402", async () => {
+    upstream(true);
+    const { app, facilitator, logged } = trialSetup(2);
+    const a = await app.request("/v1/whales", ip("1.1.1.1"));
+    expect(a.status).toBe(200);
+    expect(a.headers.get("x-free-trial-remaining")).toBe("1");
+    expect(logged.at(-1)).toMatchObject({ trial: true, paid: false });
+    expect((await app.request("/v1/whales", ip("1.1.1.1"))).headers.get("x-free-trial-remaining")).toBe("0");
+    expect((await app.request("/v1/whales", ip("1.1.1.1"))).status).toBe(402);
+    expect((await app.request("/v1/whales", ip("2.2.2.2"))).status).toBe(200);
+    expect(facilitator.settle).not.toHaveBeenCalled();
+  });
+
+  it("does not use up the quota on failed calls", async () => {
+    upstream(false);
+    const { app } = trialSetup(1);
+    expect((await app.request("/v1/whales", ip("1.1.1.1"))).status).toBe(502);
+    upstream(true);
+    expect((await app.request("/v1/whales", ip("1.1.1.1"))).status).toBe(200);
+  });
+
+  it("advertises the trial in the catalog and llms.txt", async () => {
+    const { app } = trialSetup(3);
+    expect((await (await app.request("/.well-known/x402")).json()).freeTrial.callsPerDay).toBe(3);
+    expect(await (await app.request("/llms.txt")).text()).toContain("first 3 calls per day");
+  });
+
+  it("serves free MCP calls, then requires payment", async () => {
+    upstream(true);
+    const { appFetch, facilitator } = trialSetup(1);
+    const client = createx402MCPClient({
+      name: "trial-agent", version: "0",
+      schemes: [{ network: NETWORK, client: new ExactEvmScheme(payer) }],
+      autoPayment: true,
+      onPaymentRequested: async () => true,
+    });
+    await client.connect(new StreamableHTTPClientTransport(new URL("http://local.test/mcp"), { fetch: appFetch }));
+    const free = await client.callTool("get_whale_trades", { min: 20000 });
+    expect(free.isError).toBeFalsy();
+    expect(free.paymentMade).toBeFalsy();
+    expect(JSON.stringify(free.content)).toContain("Free trial call (0 of 1");
+    const paid = await client.callTool("get_whale_trades", { min: 20000 });
+    expect(paid.paymentMade).toBe(true);
+    expect(facilitator.settle).toHaveBeenCalledTimes(1);
+    await client.close();
+  });
+});
+
 describe("remote MCP (/mcp)", () => {
   async function mcpClient(appFetch: any) {
     const client = createx402MCPClient({

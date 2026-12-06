@@ -7,7 +7,7 @@ const REPO = "https://github.com/glibey/onchain-signals";
 const ICON = "https://raw.githubusercontent.com/glibey/onchain-signals/main/assets/icon.svg";
 const httpPath = (route: string) => route.split(" ")[1].replace(/:(\w+)/g, "{$1}");
 
-export function llmsTxt(base: string) {
+export function llmsTxt(base: string, freeTrialPerDay = 0) {
   const tools = Object.entries(TOOLS)
     .map(([name, t]) => {
       const args = Object.entries(t.input)
@@ -20,7 +20,7 @@ export function llmsTxt(base: string) {
 
 > Pay-per-call Polymarket intelligence for AI agents: trader track records and win rates, smart money flow, whale trades, market movers and single-market analysis. No sign-up and no API keys: each call is paid in USDC on Base via x402 (HTTP 402).
 
-Data comes from Polymarket's public APIs. Not affiliated with Polymarket. Not financial advice. Failed calls are not charged.
+Data comes from Polymarket's public APIs. Not affiliated with Polymarket. Not financial advice. Failed calls are not charged.${freeTrialPerDay ? `\n\nFree trial: the first ${freeTrialPerDay} calls per day (any paid tool, HTTP or MCP) are free, no wallet needed. The response header x-free-trial-remaining shows what is left; after that the call answers 402 with the price.` : ""}
 
 ## Connect
 

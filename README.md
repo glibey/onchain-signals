@@ -27,6 +27,8 @@ Data comes from Polymarket's public APIs. This project is not affiliated with Po
 
 Payments settle on **Base mainnet** in USDC. Failed calls (upstream error, unknown market or wallet) are not charged.
 
+**Free trial:** the first 3 calls per day from each client (any paid tool, over HTTP or remote MCP) are free, no wallet needed. The `x-free-trial-remaining` response header shows what is left; after that the call answers 402 with the price.
+
 **How tiers work.** Win rate and profit factor come from a wallet's most recent closed positions (sorted by time, not by profit, so the sample is not cherry-picked). `sharp`: win rate ≥ 55%, profit factor ≥ 1.3 and net profitable; `profitable`: net profitable; `losing`: net loss with profit factor < 0.95; `unproven`: fewer than 20 decided positions. Past results do not predict future ones.
 
 ## Quick start

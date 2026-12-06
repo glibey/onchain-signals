@@ -4,8 +4,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { createPaymentWrapper, type x402ResourceServer } from "@x402/mcp";
 import { TOOLS, READ_ONLY, VERSION, type ToolName } from "./tools.js";
+import { TRIAL_HEADER, trialNote, type Trial } from "./trial.js";
 
-type Opts = { resourceServer: x402ResourceServer; payTo: string; network: `${string}:${string}`; catalog: () => unknown };
+type Opts = { resourceServer: x402ResourceServer; payTo: string; network: `${string}:${string}`; catalog: () => unknown; trial?: Trial };
 
 const text = (v: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(v, null, 2) }] });
 
@@ -29,23 +30,37 @@ export function remoteMcp(o: Opts) {
       throw e;
     }));
 
-  return async (req: Request): Promise<Response> => {
+  return async (req: Request, clientKey = "unknown"): Promise<Response> => {
     const paid = await getWrappers();
     const server = new McpServer({ name: "onchain-signals", title: "Onchain Signals", version: VERSION });
+    const trial = o.trial;
+    let trialUsed = false;
+    const trialText = trial ? ` First ${trial.perDay} calls per day are free (any tool), no wallet needed.` : "";
 
     for (const name of Object.keys(TOOLS) as ToolName[]) {
       const t = TOOLS[name] as (typeof TOOLS)[ToolName];
+      const run = async (args: any) => {
+        try {
+          return text(await (t.run as (a: unknown) => Promise<unknown>)(args));
+        } catch (e) {
+          return { ...text({ error: (e as Error).message }), isError: true };
+        }
+      };
+      // A thrown error becomes isError, and the payment wrapper does not settle failed calls.
+      const paidRun = paid[name](run) as any;
       server.registerTool(
         name,
-        { title: t.title, description: `${t.description} Paid: ${t.price} per call (x402, USDC).`, inputSchema: t.input, annotations: { title: t.title, ...READ_ONLY } },
-        // A thrown error becomes isError, and the payment wrapper does not settle failed calls.
-        paid[name](async (args: any) => {
-          try {
-            return text(await (t.run as (a: unknown) => Promise<unknown>)(args));
-          } catch (e) {
-            return { ...text({ error: (e as Error).message }), isError: true };
-          }
-        }) as any,
+        { title: t.title, description: `${t.description} Paid: ${t.price} per call (x402, USDC).${trialText}`, inputSchema: t.input, annotations: { title: t.title, ...READ_ONLY } },
+        async (args: any, extra: any) => {
+          // Free trial unless the call carries a payment; failed calls do not use up the quota.
+          const hasPayment = Boolean(extra?._meta?.["x402/payment"]);
+          if (!trial || hasPayment || trial.remaining(clientKey) <= 0) return paidRun(args, extra);
+          const r: any = await run(args);
+          if (r.isError) return r;
+          trialUsed = true;
+          const left = trial.consume(clientKey);
+          return { ...r, content: [...r.content, { type: "text" as const, text: trialNote(left, trial.perDay, t.price) }] };
+        },
       );
     }
     server.registerTool(
@@ -56,6 +71,10 @@ export function remoteMcp(o: Opts) {
 
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
-    return transport.handleRequest(req);
+    const res = await transport.handleRequest(req);
+    if (!trialUsed || !trial) return res;
+    const out = new Response(res.body, res);
+    out.headers.set(TRIAL_HEADER, String(trial.remaining(clientKey)));
+    return out;
   };
 }
