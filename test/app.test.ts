@@ -237,7 +237,9 @@ describe("free trial", () => {
   it("advertises the trial in the catalog and llms.txt", async () => {
     const { app } = trialSetup(3);
     expect((await (await app.request("/.well-known/x402")).json()).freeTrial.callsPerDay).toBe(3);
-    expect(await (await app.request("/llms.txt")).text()).toContain("first 3 calls per day");
+    expect(await (await app.request("/llms.txt")).text()).toContain("the first 3 calls per day are free");
+    const one = trialSetup(1).app;
+    expect(await (await one.request("/llms.txt")).text()).toContain("the first call per day is free");
   });
 
   it("serves free MCP calls, then requires payment", async () => {
@@ -253,7 +255,7 @@ describe("free trial", () => {
     const free = await client.callTool("get_whale_trades", { min: 20000 });
     expect(free.isError).toBeFalsy();
     expect(free.paymentMade).toBeFalsy();
-    expect(JSON.stringify(free.content)).toContain("Free trial call (0 of 1");
+    expect(JSON.stringify(free.content)).toContain("Free trial call (0 of 1 free call left today)");
     const paid = await client.callTool("get_whale_trades", { min: 20000 });
     expect(paid.paymentMade).toBe(true);
     expect(facilitator.settle).toHaveBeenCalledTimes(1);

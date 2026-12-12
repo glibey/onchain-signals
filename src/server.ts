@@ -45,7 +45,7 @@ const app = createApp({
   paymentsOff: PAYMENTS_OFF,
   ledger,
   freeRatePerMin: Number(env.FREE_RATE_PER_MIN ?? 60),
-  freeTrialPerDay: Number(env.FREE_TRIAL_PER_DAY ?? 3),
+  freeTrialPerDay: Number(env.FREE_TRIAL_PER_DAY ?? 1),
   trustProxy: (env.TRUST_PROXY as "none" | "xff" | "fly") ?? "none",
 });
 

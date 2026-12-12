@@ -36,5 +36,9 @@ export function freeTrial(perDay: number, now = () => Date.now()): Trial {
 
 export const TRIAL_HEADER = "x-free-trial-remaining";
 
+/** "the first call per day is" / "the first 3 calls per day are" */
+export const freeCallsPhrase = (perDay: number) =>
+  perDay === 1 ? "the first call per day is" : `the first ${perDay} calls per day are`;
+
 export const trialNote = (left: number, perDay: number, price: string) =>
-  `Free trial call (${left} of ${perDay} free calls left today). After that: ${price} per call, paid in USDC on Base via x402.`;
+  `Free trial call (${left} of ${perDay} free ${perDay === 1 ? "call" : "calls"} left today). After that: ${price} per call, paid in USDC on Base via x402.`;

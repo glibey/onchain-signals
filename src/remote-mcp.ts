@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { createPaymentWrapper, type x402ResourceServer } from "@x402/mcp";
 import { TOOLS, READ_ONLY, VERSION, type ToolName } from "./tools.js";
-import { TRIAL_HEADER, trialNote, type Trial } from "./trial.js";
+import { freeCallsPhrase, TRIAL_HEADER, trialNote, type Trial } from "./trial.js";
 
 type Opts = { resourceServer: x402ResourceServer; payTo: string; network: `${string}:${string}`; catalog: () => unknown; trial?: Trial };
 
@@ -35,7 +35,7 @@ export function remoteMcp(o: Opts) {
     const server = new McpServer({ name: "onchain-signals", title: "Onchain Signals", version: VERSION });
     const trial = o.trial;
     let trialUsed = false;
-    const trialText = trial ? ` First ${trial.perDay} calls per day are free (any tool), no wallet needed.` : "";
+    const trialText = trial ? ` Free trial: ${freeCallsPhrase(trial.perDay)} free (any tool), no wallet needed.` : "";
 
     for (const name of Object.keys(TOOLS) as ToolName[]) {
       const t = TOOLS[name] as (typeof TOOLS)[ToolName];

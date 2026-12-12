@@ -2,6 +2,7 @@
 // what we sell, what it costs and how to connect: /llms.txt (plain text for LLMs) and an MCP server card.
 import { z } from "zod";
 import { TOOLS, VERSION } from "./tools.js";
+import { freeCallsPhrase } from "./trial.js";
 
 const REPO = "https://github.com/glibey/onchain-signals";
 const ICON = "https://raw.githubusercontent.com/glibey/onchain-signals/main/assets/icon.svg";
@@ -20,7 +21,7 @@ export function llmsTxt(base: string, freeTrialPerDay = 0) {
 
 > Pay-per-call Polymarket intelligence for AI agents: trader track records and win rates, smart money flow, whale trades, market movers and single-market analysis. No sign-up and no API keys: each call is paid in USDC on Base via x402 (HTTP 402).
 
-Data comes from Polymarket's public APIs. Not affiliated with Polymarket. Not financial advice. Failed calls are not charged.${freeTrialPerDay ? `\n\nFree trial: the first ${freeTrialPerDay} calls per day (any paid tool, HTTP or MCP) are free, no wallet needed. The response header x-free-trial-remaining shows what is left; after that the call answers 402 with the price.` : ""}
+Data comes from Polymarket's public APIs. Not affiliated with Polymarket. Not financial advice. Failed calls are not charged.${freeTrialPerDay ? `\n\nFree trial: ${freeCallsPhrase(freeTrialPerDay)} free (any paid tool, HTTP or MCP), no wallet needed. The response header x-free-trial-remaining shows what is left; after that the call answers 402 with the price.` : ""}
 
 ## Connect
 
