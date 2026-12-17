@@ -244,7 +244,7 @@ describe("free trial", () => {
 
   it("serves free MCP calls, then requires payment", async () => {
     upstream(true);
-    const { appFetch, facilitator } = trialSetup(1);
+    const { appFetch, facilitator, logged } = trialSetup(1);
     const client = createx402MCPClient({
       name: "trial-agent", version: "0",
       schemes: [{ network: NETWORK, client: new ExactEvmScheme(payer) }],
@@ -259,6 +259,9 @@ describe("free trial", () => {
     const paid = await client.callTool("get_whale_trades", { min: 20000 });
     expect(paid.paymentMade).toBe(true);
     expect(facilitator.settle).toHaveBeenCalledTimes(1);
+    await client.callTool("list_services", {});
+    const outcomes = logged.filter((l) => l.outcome).map((l) => l.outcome.join(","));
+    expect(outcomes).toEqual(["trial", "payment_required", "paid", "free"]);
     await client.close();
   });
 });
@@ -320,5 +323,14 @@ describe("release metadata", () => {
     const { TOOLS } = await import("../src/tools.js");
     for (const t of Object.values(TOOLS))
       for (const [arg, schema] of Object.entries(t.input)) expect((schema as any).description, arg).toBeTruthy();
+  });
+});
+
+describe("MCP outcome classification", () => {
+  it("tells payment required, paid and plain errors apart", async () => {
+    const { paidOutcome } = await import("../src/remote-mcp.js");
+    expect(paidOutcome({ isError: true, structuredContent: { x402Version: 2, accepts: [] } })).toBe("payment_required");
+    expect(paidOutcome({ isError: true, content: [] })).toBe("error");
+    expect(paidOutcome({ content: [], _meta: { "x402/payment-response": {} } })).toBe("paid");
   });
 });

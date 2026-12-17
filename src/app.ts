@@ -7,7 +7,7 @@ import { bazaarResourceServerExtension, declareDiscoveryExtension } from "@x402/
 import * as pm from "./polymarket.js";
 import type { Ledger } from "./payments.js";
 import { TOOLS } from "./tools.js";
-import { remoteMcp } from "./remote-mcp.js";
+import { remoteMcp, type McpOutcome } from "./remote-mcp.js";
 import { TERMS } from "./terms.js";
 import { freeTrial, TRIAL_HEADER } from "./trial.js";
 import { agentCard, glamaJson, llmsTxt, openApi, robotsTxt, serverCard } from "./discovery.js";
@@ -102,6 +102,7 @@ export function createApp(o: AppOptions) {
   const app = new Hono();
   const log = o.log ?? ((l) => console.log(JSON.stringify(l)));
   const trial = o.freeTrialPerDay ? freeTrial(o.freeTrialPerDay) : undefined;
+  const mcpOutcomes = new WeakMap<Request, McpOutcome[]>(); // filled by /mcp, read by the request log
 
   // One JSON line per request: enough for uptime/error/revenue monitoring from logs.
   // For /mcp it also records the JSON-RPC methods, called tools and client name, so real agents can be told apart from crawlers.
@@ -109,12 +110,14 @@ export function createApp(o: AppOptions) {
     const t0 = performance.now();
     const rpc = c.req.method === "POST" && c.req.path === "/mcp" ? await mcpSummary(c.req.raw) : undefined;
     await next();
+    const outcome = mcpOutcomes.get(c.req.raw);
     log({
       ts: new Date().toISOString(), method: c.req.method, path: c.req.path, status: c.res.status,
       ms: Math.round(performance.now() - t0), paid: c.res.headers.has("payment-response"),
       trial: c.res.headers.has(TRIAL_HEADER) || undefined,
       ua: c.req.header("user-agent")?.slice(0, 160) || undefined,
       ...rpc,
+      ...(outcome ? { outcome } : {}),
     });
   });
 
@@ -228,7 +231,7 @@ export function createApp(o: AppOptions) {
 
     // Remote MCP: the same tools, paid per call inside MCP.
     const mcp = remoteMcp({ resourceServer, payTo: o.payTo, network: o.network, catalog: index, trial });
-    app.all("/mcp", (c) => mcp(c.req.raw, clientIp(c, o.trustProxy)));
+    app.all("/mcp", (c) => mcp(c.req.raw, clientIp(c, o.trustProxy), (out) => mcpOutcomes.set(c.req.raw, out)));
   }
 
   // Paid HTTP endpoints

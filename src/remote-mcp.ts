@@ -8,6 +8,13 @@ import { freeCallsPhrase, TRIAL_HEADER, trialNote, type Trial } from "./trial.js
 
 type Opts = { resourceServer: x402ResourceServer; payTo: string; network: `${string}:${string}`; catalog: () => unknown; trial?: Trial };
 
+/** How a tool call ended, for the request log: trial | paid | payment_required | error | free. */
+export type McpOutcome = "trial" | "paid" | "payment_required" | "error" | "free";
+export function paidOutcome(r: any): McpOutcome {
+  if (r?.isError) return r.structuredContent?.x402Version !== undefined || r.structuredContent?.accepts ? "payment_required" : "error";
+  return r?._meta?.["x402/payment-response"] ? "paid" : "error";
+}
+
 const text = (v: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(v, null, 2) }] });
 
 export function remoteMcp(o: Opts) {
@@ -30,11 +37,12 @@ export function remoteMcp(o: Opts) {
       throw e;
     }));
 
-  return async (req: Request, clientKey = "unknown"): Promise<Response> => {
+  return async (req: Request, clientKey = "unknown", onOutcomes?: (o: McpOutcome[]) => void): Promise<Response> => {
     const paid = await getWrappers();
     const server = new McpServer({ name: "onchain-signals", title: "Onchain Signals", version: VERSION });
     const trial = o.trial;
     let trialUsed = false;
+    const outcomes: McpOutcome[] = [];
     const trialText = trial ? ` Free trial: ${freeCallsPhrase(trial.perDay)} free (any tool), no wallet needed.` : "";
 
     for (const name of Object.keys(TOOLS) as ToolName[]) {
@@ -54,9 +62,17 @@ export function remoteMcp(o: Opts) {
         async (args: any, extra: any) => {
           // Free trial unless the call carries a payment; failed calls do not use up the quota.
           const hasPayment = Boolean(extra?._meta?.["x402/payment"]);
-          if (!trial || hasPayment || trial.remaining(clientKey) <= 0) return paidRun(args, extra);
+          if (!trial || hasPayment || trial.remaining(clientKey) <= 0) {
+            const pr = await paidRun(args, extra);
+            outcomes.push(paidOutcome(pr));
+            return pr;
+          }
           const r: any = await run(args);
-          if (r.isError) return r;
+          if (r.isError) {
+            outcomes.push("error");
+            return r;
+          }
+          outcomes.push("trial");
           trialUsed = true;
           const left = trial.consume(clientKey);
           return { ...r, content: [...r.content, { type: "text" as const, text: trialNote(left, trial.perDay, t.price) }] };
@@ -66,12 +82,16 @@ export function remoteMcp(o: Opts) {
     server.registerTool(
       "list_services",
       { title: "List services and prices", description: "Free. What onchain-signals sells and current prices.", inputSchema: {}, annotations: { title: "List services and prices", ...READ_ONLY } },
-      async () => text(o.catalog()),
+      async () => {
+        outcomes.push("free");
+        return text(o.catalog());
+      },
     );
 
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     const res = await transport.handleRequest(req);
+    if (outcomes.length) onOutcomes?.(outcomes);
     if (!trialUsed || !trial) return res;
     const out = new Response(res.body, res);
     out.headers.set(TRIAL_HEADER, String(trial.remaining(clientKey)));
