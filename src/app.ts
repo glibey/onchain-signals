@@ -18,7 +18,7 @@ export type AppOptions = {
   facilitator: FacilitatorClient;
   paymentsOff?: boolean; // local dev only
   ledger?: Ledger;
-  freeRatePerMin?: number; // per-IP limit on free endpoints
+  freeRatePerMin?: number; // per-IP limit; settled payments do not count
   trustProxy?: "none" | "xff" | "fly"; // where the client IP comes from
   syncFacilitatorOnStart?: boolean;
   freeTrialPerDay?: number; // free paid-tool calls per client IP per UTC day (0 = off)
@@ -44,7 +44,7 @@ export const CATALOG = Object.fromEntries(
 /** Fixed-window per-key limiter, in memory (fine for one instance). */
 export function rateLimiter(perMin: number, now = () => Date.now()) {
   const hits = new Map<string, { start: number; n: number }>();
-  return (key: string) => {
+  const check = (key: string) => {
     const t = now();
     const h = hits.get(key);
     if (!h || t - h.start >= 60_000) {
@@ -55,6 +55,12 @@ export function rateLimiter(perMin: number, now = () => Date.now()) {
     h.n++;
     return h.n <= perMin ? { ok: true, retryAfter: 0 } : { ok: false, retryAfter: Math.ceil((h.start + 60_000 - t) / 1000) };
   };
+  /** Give one hit back, so it does not count towards the limit. */
+  const refund = (key: string) => {
+    const h = hits.get(key);
+    if (h && h.n > 0) h.n--;
+  };
+  return Object.assign(check, { refund });
 }
 
 /** Client IP. Proxy headers are trusted only when configured, otherwise anyone could spoof them. */
@@ -75,17 +81,19 @@ export function clientIp(c: Context, trust: AppOptions["trustProxy"] = "none") {
 }
 
 /** JSON-RPC methods, tool names and client name of an MCP POST, read from a clone so the handler still gets the body. */
-export async function mcpSummary(req: Request): Promise<{ rpc?: string[]; tools?: string[]; client?: string } | undefined> {
+export async function mcpSummary(req: Request): Promise<{ rpc?: string[]; tools?: string[]; client?: string; payment?: true } | undefined> {
   if (Number(req.headers.get("content-length") ?? 0) > 64_000) return undefined;
   try {
     const body = await req.clone().json();
     const msgs = (Array.isArray(body) ? body : [body]).filter((m) => m && typeof m === "object");
     const rpc = msgs.map((m) => String(m.method ?? "response")).slice(0, 10);
     const tools = msgs.filter((m) => m.method === "tools/call").map((m) => String(m.params?.name ?? "?").slice(0, 64));
+    const payment = msgs.some((m) => m.method === "tools/call" && m.params?._meta?.["x402/payment"]);
     const ci = msgs.find((m) => m.method === "initialize")?.params?.clientInfo;
     return {
       rpc,
       ...(tools.length ? { tools } : {}),
+      ...(payment ? { payment } : {}),
       ...(ci?.name ? { client: `${String(ci.name).slice(0, 64)}${ci.version ? `/${String(ci.version).slice(0, 32)}` : ""}` } : {}),
     };
   } catch {
@@ -102,13 +110,17 @@ export function createApp(o: AppOptions) {
   const app = new Hono();
   const log = o.log ?? ((l) => console.log(JSON.stringify(l)));
   const trial = o.freeTrialPerDay ? freeTrial(o.freeTrialPerDay) : undefined;
-  const mcpOutcomes = new WeakMap<Request, McpOutcome[]>(); // filled by /mcp, read by the request log
+  const mcpOutcomes = new WeakMap<Request, McpOutcome[]>(); // filled by /mcp, read by the request log and the rate limiter
+  const mcpPayments = new WeakSet<Request>(); // /mcp requests whose tool call carries a payment
+  const httpPayment = (c: Context) => Boolean(c.req.header("payment-signature") || c.req.header("x-payment"));
+  const paidPath = (p: string) => p.startsWith("/v1/");
 
   // One JSON line per request: enough for uptime/error/revenue monitoring from logs.
   // For /mcp it also records the JSON-RPC methods, called tools and client name, so real agents can be told apart from crawlers.
   app.use(async (c, next) => {
     const t0 = performance.now();
     const rpc = c.req.method === "POST" && c.req.path === "/mcp" ? await mcpSummary(c.req.raw) : undefined;
+    if (rpc?.payment) mcpPayments.add(c.req.raw);
     await next();
     const outcome = mcpOutcomes.get(c.req.raw);
     log({
@@ -144,16 +156,27 @@ export function createApp(o: AppOptions) {
     }),
   });
 
-  // Free endpoints, rate-limited per IP.
+  // Per-IP rate limit. This middleware sees every path, /v1/* and /mcp included, so paying clients need care:
+  // requests carrying a payment have their own bucket, and a settled payment gives back both its own hit and the
+  // unpaid request that fetched the price. Only forged or failed payments can therefore run into the limit.
   const limit = rateLimiter(o.freeRatePerMin ?? 60);
+  const paymentLimit = rateLimiter(o.freeRatePerMin ?? 60);
   const free = new Hono();
   free.use(async (c, next) => {
-    const r = limit(clientIp(c, o.trustProxy));
+    const key = clientIp(c, o.trustProxy);
+    const hasPayment = (paidPath(c.req.path) && httpPayment(c)) || mcpPayments.has(c.req.raw);
+    const r = (hasPayment ? paymentLimit : limit)(key);
     if (!r.ok) {
       c.header("retry-after", String(r.retryAfter));
       return c.json({ error: "rate_limited", retryAfterSeconds: r.retryAfter }, 429);
     }
     await next();
+    if (!hasPayment) return;
+    const settled = c.res.status < 400 && (c.res.headers.has("payment-response") || mcpOutcomes.get(c.req.raw)?.includes("paid"));
+    if (settled) {
+      paymentLimit.refund(key);
+      limit.refund(key);
+    }
   });
   free.get("/", (c) => c.json(index()));
   free.get("/.well-known/x402", (c) => c.json(index()));
@@ -216,12 +239,10 @@ export function createApp(o: AppOptions) {
       ]),
     );
     const pay = paymentMiddleware(routes as any, resourceServer, undefined, undefined, o.syncFacilitatorOnStart ?? true);
-    const paidPath = (p: string) => p.startsWith("/v1/");
     app.use(async (c, next) => {
       // Free trial: an unpaid request with quota left skips the paywall. A request that carries a payment always pays.
       const key = clientIp(c, o.trustProxy);
-      const hasPayment = c.req.header("payment-signature") || c.req.header("x-payment");
-      if (trial && c.req.method === "GET" && paidPath(c.req.path) && !hasPayment && trial.remaining(key) > 0) {
+      if (trial && c.req.method === "GET" && paidPath(c.req.path) && !httpPayment(c) && trial.remaining(key) > 0) {
         await next();
         if (c.res.status < 400) c.res.headers.set(TRIAL_HEADER, String(trial.consume(key)));
         return;

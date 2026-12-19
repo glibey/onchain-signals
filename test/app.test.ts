@@ -131,6 +131,42 @@ describe("paid endpoints", () => {
   });
 });
 
+describe("rate limit and payments", () => {
+  it("does not limit paying HTTP clients, only unpaid requests", async () => {
+    upstream(true);
+    const { app, payFetch, facilitator } = setup(2);
+    for (let i = 0; i < 6; i++) expect((await payFetch("http://local.test/v1/whales")).status).toBe(200);
+    expect(facilitator.settle).toHaveBeenCalledTimes(6);
+    expect((await app.request("/v1/whales")).status).toBe(402);
+    expect((await app.request("/v1/whales")).status).toBe(402);
+    expect((await app.request("/v1/whales")).status).toBe(429);
+  });
+
+  it("still limits forged payments, and ignores payment headers on free paths", async () => {
+    const { app } = setup(2);
+    const hit = async (path: string) => (await app.request(path, { headers: { "payment-signature": "forged" } })).status;
+    const forged = [await hit("/v1/whales"), await hit("/v1/whales"), await hit("/v1/whales")];
+    expect(forged.slice(0, 2)).not.toContain(429);
+    expect(forged[2]).toBe(429);
+    expect([await hit("/health"), await hit("/health"), await hit("/health")]).toEqual([200, 200, 429]);
+  });
+
+  it("does not limit paying MCP clients", async () => {
+    upstream(true);
+    const { appFetch, facilitator } = setup(6); // connecting takes a few unpaid requests
+    const client = createx402MCPClient({
+      name: "busy-agent", version: "0",
+      schemes: [{ network: NETWORK, client: new ExactEvmScheme(payer) }],
+      autoPayment: true,
+      onPaymentRequested: async () => true,
+    });
+    await client.connect(new StreamableHTTPClientTransport(new URL("http://local.test/mcp"), { fetch: appFetch }));
+    for (let i = 0; i < 12; i++) expect((await client.callTool("get_whale_trades", {})).paymentMade).toBe(true);
+    expect(facilitator.settle).toHaveBeenCalledTimes(12);
+    await client.close();
+  });
+});
+
 describe("production hardening", () => {
   it("ignores X-Forwarded-For unless the proxy is trusted", async () => {
     const facilitator = fakeFacilitator();
