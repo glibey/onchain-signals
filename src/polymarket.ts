@@ -139,13 +139,14 @@ const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 
 export type Tier = "sharp" | "profitable" | "break-even" | "losing" | "unproven";
 
-/** Track record from closed positions. Callers pass the most recent ones (not the best ones) so win rate is unbiased. */
-export function trackRecord(closed: Json[]) {
-  const pnls = closed.map((p) => Number(p.realized_pnl) || 0);
+/** Track record from settled positions (see settledPositions, which keeps the sample free of survivorship bias). PnL is before fees. */
+export function trackRecord(settled: Json[]) {
+  const pnls = settled.map((p) => Number(p.realized_pnl) || 0);
   const wins = pnls.filter((v) => v > 0), losses = pnls.filter((v) => v < 0);
   const decided = wins.length + losses.length;
   const grossWin = wins.reduce((a, b) => a + b, 0), grossLoss = -losses.reduce((a, b) => a + b, 0);
-  const holds = closed
+  const holds = settled
+    .filter((p) => p.status !== "REDEEMABLE") // never closed, so the exit time is unknown
     .map((p) => (Number(p.last_event_at) - Number(p.first_entry_at)) / 86400)
     .filter((d) => Number.isFinite(d) && d >= 0)
     .sort((a, b) => a - b);
@@ -159,7 +160,7 @@ export function trackRecord(closed: Json[]) {
     : realizedPnl < 0 && profitFactor! < 0.95 ? "losing"
     : "break-even";
   return {
-    closedPositions: closed.length,
+    settledPositions: settled.length,
     wins: wins.length,
     losses: losses.length,
     winRate: winRate == null ? null : round(winRate, 3),
@@ -177,26 +178,49 @@ const cleanName = (n?: string | null) => (!n || /^0x[0-9a-fA-F]{40}-\d+$/.test(n
 
 const isWallet = (w: string) => /^0x[0-9a-fA-F]{40}$/.test(w);
 
-/** Most recent closed positions of a wallet (sorted by time, not by PnL). */
-const closedPositions = (wallet: string, limit: number) =>
-  get<{ data: Json[] }>(`${DATA}/positions?user=${wallet}&status=CLOSED&sort_by=TIMESTAMP&limit=${limit}`).then((r) => r.data ?? []);
+const PAGE = 500; // upstream maximum
 
-export async function traderRecord(wallet: string, sample = 300) {
-  return trackRecord(await closedPositions(wallet.toLowerCase(), sample));
+/**
+ * A wallet's most recent settled positions, won and lost.
+ *
+ * CLOSED alone is badly biased: winners get redeemed (and so closed), while losing shares are worthless and mostly
+ * stay in the wallet as REDEEMABLE forever. Both lists are needed. When a list is longer than one page, only positions
+ * entered after the oldest event on that page are kept: from that point on both lists are complete, so neither wins
+ * nor losses are over-represented. (Event times cannot be compared directly: a win's is its redemption, a loss's its last trade.)
+ */
+export async function settledPositions(wallet: string): Promise<Json[]> {
+  const page = (status: string) =>
+    get<{ data: Json[]; pagination?: { has_more?: boolean } }>(`${DATA}/positions?user=${wallet}&status=${status}&sort_by=TIMESTAMP&limit=${PAGE}`);
+  const pages = await Promise.all([page("CLOSED"), page("REDEEMABLE")]);
+  const cutoff = Math.max(
+    -Infinity,
+    ...pages.filter((p) => p.pagination?.has_more).map((p) => p.data.reduce((m, x) => Math.min(m, Number(x.last_event_at)), Infinity)),
+  );
+  const [closed, unredeemed] = pages.map((p) => p.data ?? []);
+  return [
+    ...closed,
+    // Nothing was redeemed yet, so the final result is in total_pnl (partial sales + the settled remainder).
+    ...unredeemed.map((p) => ({ ...p, status: "REDEEMABLE", realized_pnl: Number(p.total_pnl) })),
+  ].filter((p: Json) => cutoff === -Infinity || Number(p.first_entry_at) >= cutoff);
+}
+
+export async function traderRecord(wallet: string) {
+  return trackRecord(await settledPositions(wallet.toLowerCase()));
 }
 
 /** Full profile of one wallet: track record, open book, recent trades. */
 export async function trader(wallet: string) {
   if (!isWallet(wallet)) return null;
   const w = wallet.toLowerCase();
-  const [closed, open, value, trades] = await Promise.all([
-    closedPositions(w, 500),
+  const [settled, held, value, trades] = await Promise.all([
+    settledPositions(w),
     get<{ data: Json[] }>(`${DATA}/positions?user=${w}&status=OPEN&limit=100`).then((r) => r.data ?? []),
     get<{ data: Json }>(`${DATA}/value?user=${w}`).then((r) => r.data ?? {}),
     get<{ data: Json[] }>(`${DATA}/trades?user=${w}&limit=15`).then((r) => r.data ?? []),
   ]);
-  if (!closed.length && !open.length && !trades.length) return null;
-  const record = trackRecord(closed);
+  if (!settled.length && !held.length && !trades.length) return null;
+  const record = trackRecord(settled);
+  const open = held.filter((p) => !p.redeemable); // OPEN also lists settled markets nobody redeemed
   const openPositions = open
     .map((p) => ({
       market: p.title, slug: p.slug, outcome: p.outcome,
@@ -204,14 +228,14 @@ export async function trader(wallet: string) {
       valueUsd: Math.round(Number(p.current_value)), unrealizedPnl: Math.round(Number(p.unrealized_pnl)), endDate: p.end_date,
     }))
     .sort((a, b) => b.valueUsd - a.valueUsd);
-  const best = [...closed].sort((a, b) => b.realized_pnl - a.realized_pnl)[0];
-  const worst = [...closed].sort((a, b) => a.realized_pnl - b.realized_pnl)[0];
+  const best = [...settled].sort((a, b) => b.realized_pnl - a.realized_pnl)[0];
+  const worst = [...settled].sort((a, b) => a.realized_pnl - b.realized_pnl)[0];
   const pos = (p?: Json) => (p ? { market: p.title, outcome: p.outcome, realizedPnl: Math.round(p.realized_pnl) } : null);
-  const name = cleanName(trades[0]?.name || closed[0]?.name || open[0]?.name) ?? trades[0]?.pseudonym ?? null;
+  const name = cleanName(trades[0]?.name || settled[0]?.name || open[0]?.name) ?? trades[0]?.pseudonym ?? null;
 
   const notes: string[] = [];
   if (record.tier === "unproven") notes.push(`only ${record.wins + record.losses} decided positions: too few to judge skill`);
-  else notes.push(`${record.tier}: wins ${Math.round(record.winRate! * 100)}% of ${record.wins + record.losses} recent decided positions, profit factor ${record.profitFactor ?? "∞"}`);
+  else notes.push(`${record.tier}: wins ${Math.round(record.winRate! * 100)}% of ${record.wins + record.losses} recent settled positions, profit factor ${record.profitFactor ?? "∞"}`);
   if (openPositions[0] && openPositions[0].valueUsd > 0.5 * Number(value.value ?? 0) && openPositions.length > 1)
     notes.push(`concentrated: over half the open book is in "${openPositions[0].market}"`);
 
@@ -219,7 +243,7 @@ export async function trader(wallet: string) {
     wallet: w,
     name,
     profileUrl: `https://polymarket.com/profile/${w}`,
-    record: { ...record, sample: `last ${closed.length} closed positions` },
+    record: { ...record, sample: `last ${settled.length} settled positions, including losing ones never redeemed; PnL before fees` },
     openBook: {
       valueUsd: Math.round(Number(value.value ?? 0)),
       positions: open.length,
@@ -235,13 +259,13 @@ export async function trader(wallet: string) {
 
 export const CATEGORIES = ["overall", "politics", "sports", "crypto", "culture", "economics", "tech", "finance", "weather", "mentions"] as const;
 
-/** Polymarket leaderboard, enriched with each trader's win rate and tier from recent closed positions. */
+/** Polymarket leaderboard, enriched with each trader's win rate and tier from recent settled positions. */
 export async function topTraders(opts: { period: "day" | "week" | "month" | "all"; category: string; sortBy: "pnl" | "volume"; limit: number }) {
   const res = await get<{ data: Json[] }>(
     `${DATA}/leaderboard?limit=${opts.limit}&time_period=${opts.period}&category=${opts.category}&sort_by=${opts.sortBy === "volume" ? "VOLUME" : "PNL"}`,
   );
   const board = res.data ?? [];
-  const records = await mapLimit(board, 5, (r) => traderRecord(r.user_id, 200).catch(() => null));
+  const records = await mapLimit(board, 5, (r) => traderRecord(r.user_id).catch(() => null));
   const items = board.map((r, i) => ({
     rank: r.rank,
     wallet: r.user_id,
@@ -268,7 +292,7 @@ export async function smartMoney(opts: { minUsd: number; limit: number; slug?: s
   const byWallet = new Map<string, number>();
   for (const t of trades) byWallet.set(t.wallet, (byWallet.get(t.wallet) ?? 0) + t.usd);
   const wallets = [...byWallet.entries()].sort((a, b) => b[1] - a[1]).slice(0, opts.enrich ?? 40).map(([w]) => w);
-  const recs = await mapLimit(wallets, 5, (w) => traderRecord(w, 200).catch(() => null));
+  const recs = await mapLimit(wallets, 5, (w) => traderRecord(w).catch(() => null));
   const recOf = new Map(wallets.map((w, i) => [w, recs[i]]));
 
   const annotated = trades.map((t) => {
@@ -287,6 +311,6 @@ export async function smartMoney(opts: { minUsd: number; limit: number; slug?: s
     smartFlows: flows(smart).slice(0, 10),
     allFlows: flows(trades).slice(0, 10),
     trades: annotated,
-    method: "tier from each wallet's last 200 closed positions: sharp = win rate ≥55%, profit factor ≥1.3, net profit; needs ≥20 decided positions",
+    method: "tier from each wallet's most recent settled positions (up to 500 closed and 500 unredeemed, so losses left in the wallet count; PnL before fees): sharp = win rate ≥55%, profit factor ≥1.3, net profit; needs ≥20 decided positions",
   };
 }

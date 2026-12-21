@@ -93,7 +93,7 @@ export const TOOLS = {
     route: "GET /v1/trader/:wallet",
     price: "$0.05",
     title: "Trader profile & track record",
-    description: "One Polymarket wallet's track record from its most recent closed positions (win rate, realized PnL, profit factor, skill tier), its open positions and recent trades.",
+    description: "One Polymarket wallet's track record from its most recent settled positions, including losing bets never redeemed (win rate, realized PnL, profit factor, skill tier), its open positions and recent trades.",
     input: traderInput,
     path: (a) => `/v1/trader/${a.wallet}`,
     run: async (a) => {
@@ -107,7 +107,7 @@ export const TOOLS = {
     route: "GET /v1/traders/top",
     price: "$0.05",
     title: "Top traders, with win rates",
-    description: "Polymarket leaderboard by profit or volume for a period and category, each trader enriched with win rate, profit factor and skill tier from recent closed positions.",
+    description: "Polymarket leaderboard by profit or volume for a period and category, each trader enriched with win rate, profit factor and skill tier from recent settled positions, including losing bets never redeemed.",
     input: topInput,
     path: (a) => `/v1/traders/top?${qs(a)}`,
     run: (a) => pm.topTraders({ period: a.period, category: a.category, sortBy: a.sortBy, limit: a.limit }),

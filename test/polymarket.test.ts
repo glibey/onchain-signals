@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { flows, market, shapeMarket, shapeTrade, smartMoney, topTraders, trackRecord, trader } from "../src/polymarket.js";
+import { flows, market, shapeMarket, shapeTrade, settledPositions, smartMoney, topTraders, trackRecord, trader } from "../src/polymarket.js";
 
 const rawTrade = (o: Partial<Record<string, unknown>>) => ({
   proxy_wallet: "0xw1", side: "BUY", size: 1000, price: 0.5, timestamp: 1795514771,
@@ -87,6 +87,29 @@ describe("trackRecord()", () => {
 
 const W = "0x00000000000000000000000000000000000000a1";
 
+const unredeemed = (pnl: number, i = 0) => ({ ...closed(0, i), realized_pnl: 0, total_pnl: pnl, status: "REDEEMABLE", redeemable: true });
+
+describe("settledPositions()", () => {
+  const serve = (won: any, lost: any) => vi.stubGlobal("fetch", async (url: string) =>
+    new Response(JSON.stringify(url.includes("status=CLOSED") ? won : lost)));
+
+  it("counts losing positions that were never redeemed", async () => {
+    serve({ data: [...Array(20).keys()].map((i) => closed(100, i)) }, { data: [...Array(20).keys()].map((i) => unredeemed(-150, i)) });
+    const r = trackRecord(await settledPositions("0xbias1"));
+    expect(r).toMatchObject({ settledPositions: 40, winRate: 0.5, realizedPnl: -1000, medianHoldDays: 2, tier: "losing" });
+  });
+
+  it("keeps only the period both lists cover when one is cut off", async () => {
+    const at = (p: any, entry: number, event: number) => ({ ...p, first_entry_at: entry, last_event_at: event });
+    serve(
+      // more closed positions exist before t=100; the second one was entered before that
+      { data: [at(closed(10), 150, 200), at(closed(20), 50, 100)], pagination: { has_more: true } },
+      { data: [at(unredeemed(-5), 120, 130), at(unredeemed(-7), 10, 20)], pagination: { has_more: false } },
+    );
+    expect((await settledPositions("0xbias2")).map((p) => p.realized_pnl)).toEqual([10, -5]);
+  });
+});
+
 describe("trader()", () => {
   it("rejects malformed wallets without calling upstream", async () => {
     const f = vi.fn();
@@ -100,24 +123,29 @@ describe("trader()", () => {
     vi.stubGlobal("fetch", async (url: string) => {
       urls.push(url);
       if (url.includes("status=CLOSED")) return new Response(JSON.stringify({ data: [closed(10), closed(-5)] }));
+      if (url.includes("status=REDEEMABLE")) return new Response(JSON.stringify({ data: [unredeemed(-40)] }));
+      if (url.includes("status=OPEN")) return new Response(JSON.stringify({ data: [
+        { title: "Live", current_value: 100, unrealized_pnl: 5, redeemable: false }, { title: "Lost", current_value: 0, unrealized_pnl: -40, redeemable: true },
+      ] }));
       if (url.includes("/value")) return new Response(JSON.stringify({ data: { value: 100 } }));
       if (url.includes("/trades")) return new Response(JSON.stringify({ data: [rawTrade({ name: `${W}-1759935795465`, pseudonym: "Rosy-Trinket" })] }));
       return new Response(JSON.stringify({ data: [] }));
     });
     const t = await trader(W.toUpperCase().replace("0X", "0x"));
     expect(urls.find((u) => u.includes("status=CLOSED"))).toContain("sort_by=TIMESTAMP");
-    expect(t).toMatchObject({ wallet: W, name: "Rosy-Trinket", record: { wins: 1, losses: 1 }, openBook: { valueUsd: 100 } });
+    expect(t).toMatchObject({ wallet: W, name: "Rosy-Trinket", record: { wins: 1, losses: 2, realizedPnl: -35 }, openBook: { valueUsd: 100, positions: 1, unrealizedPnl: 5 }, worstTrade: { realizedPnl: -40 } });
   });
 });
 
 describe("topTraders() and smartMoney()", () => {
   const winners = { data: [...Array(20).keys()].map((i) => closed(100, i)) };
+  const none = { data: [] };
 
   it("enriches the leaderboard with each trader's record", async () => {
     vi.stubGlobal("fetch", async (url: string) =>
       new Response(JSON.stringify(url.includes("leaderboard")
         ? { data: [{ rank: 1, user_id: W, user_name: "alice", pnl: 1000.4, volume: 5000 }] }
-        : winners)));
+        : url.includes("status=CLOSED") ? winners : none)));
     const r = await topTraders({ period: "week", category: "politics", sortBy: "pnl", limit: 1 });
     expect(r.items[0]).toMatchObject({ rank: 1, name: "alice", pnl: 1000, record: { tier: "sharp", winRate: 1 } });
   });
@@ -128,7 +156,7 @@ describe("topTraders() and smartMoney()", () => {
         rawTrade({ proxy_wallet: "0xsharp", size: 40000 }),
         rawTrade({ proxy_wallet: "0xnew", size: 40000, outcome: "No" }),
       ] }));
-      return new Response(JSON.stringify(url.includes("0xsharp") ? winners : { data: [] }));
+      return new Response(JSON.stringify(url.includes("0xsharp") && url.includes("status=CLOSED") ? winners : none));
     });
     const r = (await smartMoney({ minUsd: 10000, limit: 10 }))!;
     expect(r.smartTrades).toBe(1);

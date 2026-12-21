@@ -7,7 +7,7 @@ Prediction-market intelligence for AI agents, paid per call in USDC via [x402](h
 - **Market movers:** Polymarket markets with the biggest 1-day or 1-week price moves, filtered by volume.
 - **Whale trades:** recent large trades and the net money flow per market and outcome.
 - **Market analysis:** one market's prices, spread, liquidity, whale flow and plain-language signal notes.
-- **Trader track records:** win rate, realized PnL, profit factor and a skill tier for any wallet, from its most recent closed positions.
+- **Trader track records:** win rate, realized PnL, profit factor and a skill tier for any wallet, from its most recent settled positions, including losing bets that were never redeemed.
 - **Smart money:** large trades labelled with who made them, and the net flow of proven traders only.
 
 Data comes from Polymarket's public APIs. This project is not affiliated with Polymarket. Nothing it returns is financial advice.
@@ -29,7 +29,7 @@ Payments settle on **Base mainnet** in USDC. Failed calls (upstream error, unkno
 
 **Free trial:** the first call per day from each client (any paid tool, over HTTP or remote MCP) is free, no wallet needed. The `x-free-trial-remaining` response header shows what is left; after that the call answers 402 with the price.
 
-**How tiers work.** Win rate and profit factor come from a wallet's most recent closed positions (sorted by time, not by profit, so the sample is not cherry-picked). `sharp`: win rate ≥ 55%, profit factor ≥ 1.3 and net profitable; `profitable`: net profitable; `losing`: net loss with profit factor < 0.95; `unproven`: fewer than 20 decided positions. Past results do not predict future ones.
+**How tiers work.** Win rate and profit factor come from a wallet's most recent settled positions (by time, not by profit), before fees. That includes losing positions still sitting in the wallet: winners get redeemed and show up as closed, losers usually do not, so counting only closed positions inflates win rates. Versions up to 0.4.2 had that flaw. `sharp`: win rate ≥ 55%, profit factor ≥ 1.3 and net profitable; `profitable`: net profitable; `losing`: net loss with profit factor < 0.95; `unproven`: fewer than 20 decided positions. Past results do not predict future ones.
 
 ## Quick start
 
@@ -80,6 +80,11 @@ Agents that already speak x402 can skip this package:
 - **Remote MCP:** Streamable HTTP at `/mcp`, with x402 payment inside each tool call (for example `createx402MCPClient` from `@x402/mcp`).
 
 Hosted API: https://13-49-215-169.sslip.io (terms at `/terms`).
+
+## Examples
+
+- [`examples/smart-money-agent.mjs`](examples/smart-money-agent.mjs): a small paying agent. It finds where traders with a profitable record are putting money and looks up who leads each move, within a fixed budget (up to $0.20 per run).
+- [`examples/win-rate-bias.mjs`](examples/win-rate-bias.mjs): why win rates based on closed positions are too high, measured on public data. Free, no key and no dependencies.
 
 ## License
 
