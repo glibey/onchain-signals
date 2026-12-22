@@ -98,6 +98,19 @@ describe("paid endpoints", () => {
     expect(ledger.summary().calls).toBe(0);
   });
 
+  it("never charge for smart money without trader records, when Polymarket refuses the lookups", async () => {
+    const trade = { proxy_wallet: "0xw", side: "BUY", size: 50000, price: 0.5, timestamp: 1795514771, title: "Live", slug: "live", outcome: "Yes", condition_id: "0xlive" };
+    const live = { slug: "live", conditionId: "0xlive", outcomes: '["Yes","No"]', outcomePrices: '["0.6","0.4"]' };
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.includes("/positions") ? new Response("", { status: 429 }) : new Response(JSON.stringify(url.includes("gamma-api") ? [live] : { data: [trade] })));
+    const { payFetch, facilitator } = setup();
+    const res = await payFetch("http://local.test/v1/smart-money?min=54321");
+    expect(res.status).toBe(502);
+    expect((await res.json()).message).toContain("trader lookups are failing");
+    expect(facilitator.verify).toHaveBeenCalled(); // the call did carry a payment
+    expect(facilitator.settle).not.toHaveBeenCalled();
+  });
+
   it("price analyze_market at $0.01", async () => {
     const { app } = setup();
     const res = await app.request("/v1/market/will-x");
@@ -260,6 +273,14 @@ describe("free trial", () => {
     expect((await app.request("/v1/whales", ip("1.1.1.1"))).status).toBe(402);
     expect((await app.request("/v1/whales", ip("2.2.2.2"))).status).toBe(200);
     expect(facilitator.settle).not.toHaveBeenCalled();
+  });
+
+  it("passes includeClosed from the query, off by default", async () => {
+    const trade = { proxy_wallet: "0xw", side: "BUY", size: 50000, price: 0.5, timestamp: 1795514771, title: "Over", slug: "over", outcome: "Yes", condition_id: "0xover" };
+    vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(url.includes("gamma-api") ? [] : { data: [trade] })));
+    const { app } = trialSetup(3);
+    const count = async (q: string) => (await (await app.request(`/v1/whales?min=12345${q}`, ip("1.1.1.1"))).json()).count;
+    expect([await count(""), await count("&includeClosed=false"), await count("&includeClosed=true")]).toEqual([0, 0, 1]);
   });
 
   it("does not use up the quota on failed calls", async () => {

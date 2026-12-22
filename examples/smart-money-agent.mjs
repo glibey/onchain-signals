@@ -52,11 +52,14 @@ const PROVEN = new Set(["sharp", "profitable"]);
 const report = await buy(`/v1/smart-money?min=${MIN_USD}`);
 if (!report) process.exit(1);
 
-console.log(`${report.count} recent trades of ${usd(MIN_USD)} or more; ${report.smartTrades} by traders with a profitable record.\n`);
+console.log(`${report.count} recent trades of ${usd(MIN_USD)} or more on open markets; ${report.smartTrades} by traders with a profitable record.\n`);
 
-for (const flow of report.smartFlows.filter((f) => f.netUsd > 0).slice(0, 3)) {
+const buying = report.smartFlows.filter((f) => f.netUsd > 0).slice(0, 3);
+if (!buying.length) console.log("Proven traders are not net buyers of any undecided outcome right now.\n");
+
+for (const flow of buying) {
   const all = report.allFlows.find((f) => f.slug === flow.slug && f.outcome === flow.outcome);
-  console.log(`${flow.market} -> ${flow.outcome}`);
+  console.log(`${flow.market} -> ${flow.outcome} (now ${pct(flow.price)})`);
   console.log(`  proven traders: net ${usd(flow.netUsd)} from ${flow.uniqueWallets} wallet(s)${all ? `; everyone: net ${usd(all.netUsd)}` : ""}`);
 
   // The lead is the proven trader who bought the most of this outcome.

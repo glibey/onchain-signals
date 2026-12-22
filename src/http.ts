@@ -7,9 +7,8 @@ export class UpstreamError extends Error {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const retryable = (status: number) => status === 429 || status >= 500;
 
-/** GET JSON with a per-attempt timeout; retries network errors, 429 and 5xx with backoff. */
+/** GET JSON with a per-attempt timeout; retries network errors and 5xx with backoff. Not 429: Polymarket's refusals outlast any backoff. */
 export async function getJson<T = unknown>(
   url: string,
   { timeoutMs = 8000, retries = 2, backoffMs = 300 } = {},
@@ -21,7 +20,7 @@ export async function getJson<T = unknown>(
       const res = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
       if (res.ok) return (await res.json()) as T;
       last = new UpstreamError(`upstream ${res.status} for ${new URL(url).pathname}`, res.status);
-      if (!retryable(res.status)) break;
+      if (res.status < 500) break;
     } catch (e) {
       last = e instanceof UpstreamError ? e : new UpstreamError(`upstream unreachable: ${(e as Error).message}`);
     }

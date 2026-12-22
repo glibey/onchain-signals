@@ -12,7 +12,8 @@ const moversInput = {
 };
 const whalesInput = {
   min: z.number().min(100).default(10000).describe("Only count trades of at least this size, in USD"),
-  limit: z.number().int().min(1).max(500).default(200).describe("How many recent large trades to scan"),
+  limit: z.number().int().min(1).max(500).default(200).describe("Return at most this many trades, newest first (1-500)"),
+  includeClosed: z.boolean().default(false).describe("Also cover finished markets (marked marketOpen: false) and outcomes priced above 0.99 or below 0.01. By default trades are on open markets only, and flows skip outcomes that are practically decided"),
 };
 const marketInput = {
   slug: z.string().min(1).describe("Market slug or polymarket.com URL, e.g. 'new-nvidia-ceo-named-by-december-31-2026'"),
@@ -30,8 +31,9 @@ const topInput = {
 };
 const smartInput = {
   min: z.number().min(1000).default(10000).describe("Only consider trades of at least this size, in USD"),
-  limit: z.number().int().min(1).max(500).default(200).describe("How many recent large trades to scan"),
-  slug: z.string().optional().describe("Optional market slug or polymarket.com URL to restrict to one market; omit for all markets"),
+  limit: z.number().int().min(1).max(500).default(200).describe("Return at most this many trades, newest first (1-500)"),
+  slug: z.string().optional().describe("Optional market slug or polymarket.com URL to restrict to one market, open or finished; omit for all open markets"),
+  includeClosed: z.boolean().default(false).describe("Also cover finished markets (marked marketOpen: false) and outcomes priced above 0.99 or below 0.01. By default trades are on open markets only, and flows skip outcomes that are practically decided"),
 };
 
 const toSlug = (s: string) => s.replace(/^.*\/market\//, "").replace(/[?#].*$/, "");
@@ -69,17 +71,17 @@ export const TOOLS = {
     route: "GET /v1/whales",
     price: "$0.02",
     title: "Whale trades & money flow",
-    description: "Recent large Polymarket trades and net whale USD flow per market/outcome (where big money is going).",
+    description: "Recent large Polymarket trades on markets that are still open, and the net whale USD flow per market/outcome with its current price (where big money is going).",
     input: whalesInput,
     path: (a) => `/v1/whales?${qs(a)}`,
-    run: (a) => pm.whales({ minUsd: a.min, limit: a.limit }),
-    example: { query: { min: 10000 }, output: { minUsd: 10000, count: 1, topFlows: [{ market: "Will X happen?", outcome: "Yes", netUsd: 25000, uniqueWallets: 2 }], trades: [] } },
+    run: (a) => pm.whales({ minUsd: a.min, limit: a.limit, includeClosed: a.includeClosed }),
+    example: { query: { min: 10000 }, output: { minUsd: 10000, count: 1, topFlows: [{ market: "Will X happen?", outcome: "Yes", netUsd: 25000, uniqueWallets: 2, price: 0.62 }], trades: [] } },
   }),
   analyze_market: tool({
     route: "GET /v1/market/:slug",
     price: "$0.01",
     title: "Analyze one market",
-    description: "One Polymarket market by slug: prices, spread, liquidity, whale flow and plain-language signal notes.",
+    description: "One Polymarket market by slug, open or finished: prices, spread, liquidity, whale flow and plain-language signal notes; for a finished market, which outcome won.",
     input: marketInput,
     path: (a) => `/v1/market/${encodeURIComponent(toSlug(a.slug))}?${qs({ min: a.min })}`,
     run: async (a) => {
@@ -87,7 +89,7 @@ export const TOOLS = {
       if (!m) throw new Error(`market not found: ${toSlug(a.slug)}`);
       return m;
     },
-    example: { output: { slug: "will-x", question: "Will X happen?", signal: { notes: ['whales net buying "Yes" ($20,000)'] } } },
+    example: { output: { status: "open", slug: "will-x", question: "Will X happen?", signal: { notes: ['whales net buying "Yes" ($20,000)'] } } },
   }),
   get_trader_profile: tool({
     route: "GET /v1/trader/:wallet",
@@ -117,15 +119,15 @@ export const TOOLS = {
     route: "GET /v1/smart-money",
     price: "$0.05",
     title: "Smart money flow",
-    description: "Recent large Polymarket trades labelled with each trader's track record, plus the net money flow of proven (sharp/profitable) traders only. Optionally for one market.",
+    description: "Recent large Polymarket trades on markets that are still open, labelled with each trader's track record, plus the net money flow of proven (sharp/profitable) traders only, with current prices. Optionally for one market.",
     input: smartInput,
-    path: (a) => `/v1/smart-money?${qs({ min: a.min, limit: a.limit, slug: a.slug ? toSlug(a.slug) : undefined })}`,
+    path: (a) => `/v1/smart-money?${qs({ ...a, slug: a.slug ? toSlug(a.slug) : undefined })}`,
     run: async (a) => {
-      const r = await pm.smartMoney({ minUsd: a.min, limit: a.limit, slug: a.slug ? toSlug(a.slug) : undefined });
+      const r = await pm.smartMoney({ minUsd: a.min, limit: a.limit, includeClosed: a.includeClosed, slug: a.slug ? toSlug(a.slug) : undefined });
       if (!r) throw new Error(`market not found: ${toSlug(a.slug!)}`);
       return r;
     },
-    example: { query: { min: 10000 }, output: { count: 200, smartTrades: 90, smartFlows: [{ market: "Will X happen?", outcome: "Yes", netUsd: 359081, uniqueWallets: 2 }] } },
+    example: { query: { min: 10000 }, output: { count: 88, smartTrades: 35, smartFlows: [{ market: "Will X happen?", outcome: "Yes", netUsd: 359081, uniqueWallets: 2, price: 0.62 }] } },
   }),
 };
 

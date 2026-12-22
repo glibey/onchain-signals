@@ -13,10 +13,10 @@ describe("getJson", () => {
     expect(f).toHaveBeenCalledTimes(2);
   });
 
-  it("does not retry a 404", async () => {
-    const f = vi.fn().mockResolvedValue(json({}, 404));
+  it.each([404, 429])("does not retry a %i", async (status) => {
+    const f = vi.fn().mockResolvedValue(json({}, status));
     vi.stubGlobal("fetch", f);
-    await expect(getJson("https://x.test/a", { backoffMs: 1 })).rejects.toMatchObject({ status: 404 });
+    await expect(getJson("https://x.test/a", { backoffMs: 1 })).rejects.toMatchObject({ status });
     expect(f).toHaveBeenCalledTimes(1);
   });
 

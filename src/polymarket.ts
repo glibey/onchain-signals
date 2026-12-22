@@ -2,7 +2,7 @@
 const GAMMA = "https://gamma-api.polymarket.com";
 const DATA = "https://data-api.polymarket.com/v2";
 
-import { getJson, TtlCache } from "./http.js";
+import { getJson, TtlCache, UpstreamError } from "./http.js";
 
 type Json = Record<string, any>;
 
@@ -35,6 +35,15 @@ export function shapeMarket(m: Json) {
     liquidity: num(m.liquidityNum ?? m.liquidity),
     url: `https://polymarket.com/market/${m.slug}`,
   };
+}
+
+/** A market by slug, open or closed. Gamma leaves closed markets out unless asked for them. */
+async function findMarket(slug: string): Promise<Json | null> {
+  for (const closed of [false, true]) {
+    const [m] = await get<Json[]>(`${GAMMA}/markets?slug=${encodeURIComponent(slug)}&closed=${closed}`);
+    if (m) return m;
+  }
+  return null;
 }
 
 /** Markets with the biggest price moves, weighted toward ones with real volume. */
@@ -88,34 +97,81 @@ export function flows(trades: Trade[]) {
     .sort((a, b) => Math.abs(b.netUsd) - Math.abs(a.netUsd));
 }
 
-/** Recent large ("whale") trades across all markets, plus where the money is flowing. */
-export async function whales(opts: { minUsd: number; limit: number }) {
-  const res = await get<{ data: Json[] }>(
-    `${DATA}/trades?limit=${opts.limit}&filterType=CASH&filterAmount=${opts.minUsd}`,
-  );
-  const trades = (res.data ?? []).map(shapeTrade);
-  return { minUsd: opts.minUsd, count: trades.length, topFlows: flows(trades).slice(0, 10), trades };
+const SCAN = 500; // large trades read per report, so that enough are left once finished markets are dropped
+const PER_LOOKUP = 50; // markets asked about in one Gamma request (keeps the URL short)
+
+/** The still open markets among these trades, by slug. Multi-leg combos have no market of their own, so they never match. */
+async function openMarkets(trades: Trade[]): Promise<Map<string, Json>> {
+  const ids = [...new Set(trades.map((t) => t.conditionId))];
+  const chunks = Array.from({ length: Math.ceil(ids.length / PER_LOOKUP) }, (_, i) => ids.slice(i * PER_LOOKUP, (i + 1) * PER_LOOKUP));
+  const found = await Promise.all(chunks.map((c) =>
+    get<Json[]>(`${GAMMA}/markets?closed=false&limit=${PER_LOOKUP}&${c.map((id) => `condition_ids=${id}`).join("&")}`)));
+  return new Map(found.flat().map((m) => [m.slug, m]));
 }
 
-/** One market: price/liquidity snapshot + whale flow + a simple, explainable signal. */
+type ReportOpts = { minUsd: number; limit: number; includeClosed?: boolean };
+
+/** An outcome within a cent of 0 or 1 is practically known: the game is over but not settled yet, or the money is just parked. */
+const undecided = (price: number | null) => price == null || (price > 0.01 && price < 0.99);
+
+/**
+ * Recent large trades, newest first, in one market or in all of them, and a function that ranks their money flows.
+ * Across all markets most large trades are on games that are already over, which says nothing about where money is
+ * going now. So finished markets are dropped, and flows skip decided outcomes, unless `includeClosed` is set.
+ */
+async function largeTrades(o: ReportOpts, only?: Json) {
+  const res = await get<{ data: Json[] }>(
+    `${DATA}/trades?limit=${SCAN}&filterType=CASH&filterAmount=${o.minUsd}${only ? `&condition_id=${only.conditionId}` : ""}`,
+  );
+  const all = (res.data ?? []).map(shapeTrade);
+  const scan = { trades: all.length, since: all.at(-1)?.time ?? null };
+  const priced = <F extends { outcome: string }>(f: F, m?: Json) =>
+    ({ ...f, price: m ? shapeMarket(m).outcomes.find((x) => x.outcome === f.outcome)?.price ?? null : null });
+  if (only) return { trades: all.slice(0, o.limit), scan, topFlows: (ts: Trade[]) => flows(ts).map((f) => priced(f, only)) };
+
+  const open = await openMarkets(all);
+  const live = all.filter((t) => open.has(t.slug));
+  const mark = <T extends { slug: string }>(x: T): T & { marketOpen?: boolean } => (o.includeClosed ? { ...x, marketOpen: open.has(x.slug) } : x);
+  return {
+    trades: (o.includeClosed ? all : live).slice(0, o.limit).map(mark),
+    scan: { ...scan, onOpenMarkets: live.length },
+    topFlows: (ts: Trade[]) =>
+      flows(ts).map((f) => priced(mark(f), open.get(f.slug))).filter((f) => o.includeClosed || undecided(f.price)).slice(0, 10),
+  };
+}
+
+/** Recent large ("whale") trades across all open markets, plus where the money is flowing. */
+export async function whales(opts: ReportOpts) {
+  const { trades, scan, topFlows } = await largeTrades(opts);
+  return { minUsd: opts.minUsd, count: trades.length, scan, topFlows: topFlows(trades), trades };
+}
+
+/** One market: price/liquidity snapshot + whale flow + a simple, explainable signal. For a finished market, who won. */
 export async function market(slug: string, minUsd: number) {
-  const list = await get<Json[]>(`${GAMMA}/markets?slug=${encodeURIComponent(slug)}`);
-  if (!list.length) return null;
-  const m = shapeMarket(list[0]);
+  const raw = await findMarket(slug);
+  if (!raw) return null;
+  const m = shapeMarket(raw);
+  const winner = raw.closed ? m.outcomes.find((o) => o.price === 1)?.outcome ?? null : null;
   const res = await get<{ data: Json[] }>(`${DATA}/trades?condition_id=${m.conditionId}&limit=500`);
   const trades = (res.data ?? []).map(shapeTrade);
   const big = trades.filter((t) => t.usd >= minUsd);
   const flow = flows(big);
 
   const notes: string[] = [];
-  if ((m.spread ?? 0) > 0.05) notes.push("wide spread: thin book, prices may be unreliable");
-  if ((m.liquidity ?? 0) < 10_000) notes.push("low liquidity");
-  const lead = flow[0];
-  if (lead && Math.abs(lead.netUsd) >= minUsd * 2)
-    notes.push(`whales net ${lead.netUsd > 0 ? "buying" : "selling"} "${lead.outcome}" ($${Math.abs(lead.netUsd).toLocaleString("en-US")})`);
-  if (m.change1d != null && Math.abs(m.change1d) >= 0.1) notes.push(`large 24h move: ${(m.change1d * 100).toFixed(1)} pts`);
+  if (raw.closed) {
+    notes.push(`market is closed${winner ? `: "${winner}" won` : ""}; prices and whale flow below are history, not a signal`);
+  } else {
+    if ((m.spread ?? 0) > 0.05) notes.push("wide spread: thin book, prices may be unreliable");
+    if ((m.liquidity ?? 0) < 10_000) notes.push("low liquidity");
+    const lead = flow[0];
+    if (lead && Math.abs(lead.netUsd) >= minUsd * 2)
+      notes.push(`whales net ${lead.netUsd > 0 ? "buying" : "selling"} "${lead.outcome}" ($${Math.abs(lead.netUsd).toLocaleString("en-US")})`);
+    if (m.change1d != null && Math.abs(m.change1d) >= 0.1) notes.push(`large 24h move: ${(m.change1d * 100).toFixed(1)} pts`);
+  }
 
   return {
+    status: raw.closed ? "closed" : "open",
+    ...(raw.closed ? { winner } : {}),
     ...m,
     whaleFlow: { minUsd, sampledTrades: trades.length, largeTrades: big.length, byOutcome: flow },
     recentLargeTrades: big.slice(0, 20),
@@ -125,7 +181,9 @@ export async function market(slug: string, minUsd: number) {
 
 // ---- traders ------------------------------------------------------------------------------
 
-/** Run fn over items with at most `n` in flight (keeps us polite to Polymarket's rate limits). */
+const PARALLEL = 20; // wallets looked up at once (two requests each)
+
+/** Run fn over items with at most `n` in flight. */
 async function mapLimit<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let i = 0;
@@ -189,8 +247,9 @@ const PAGE = 500; // upstream maximum
  * nor losses are over-represented. (Event times cannot be compared directly: a win's is its redemption, a loss's its last trade.)
  */
 export async function settledPositions(wallet: string): Promise<Json[]> {
+  // Not cached: a page can be 0.6 MB, and reports cache the small record made from it instead.
   const page = (status: string) =>
-    get<{ data: Json[]; pagination?: { has_more?: boolean } }>(`${DATA}/positions?user=${wallet}&status=${status}&sort_by=TIMESTAMP&limit=${PAGE}`);
+    getJson<{ data: Json[]; pagination?: { has_more?: boolean } }>(`${DATA}/positions?user=${wallet}&status=${status}&sort_by=TIMESTAMP&limit=${PAGE}`);
   const pages = await Promise.all([page("CLOSED"), page("REDEEMABLE")]);
   const cutoff = Math.max(
     -Infinity,
@@ -204,8 +263,26 @@ export async function settledPositions(wallet: string): Promise<Json[]> {
   ].filter((p: Json) => cutoff === -Infinity || Number(p.first_entry_at) >= cutoff);
 }
 
-export async function traderRecord(wallet: string) {
-  return trackRecord(await settledPositions(wallet.toLowerCase()));
+// Reports ask for mostly the same wallets again and again, one report takes up to 100 requests, and Polymarket starts
+// refusing all of them for a while after a few hundred within minutes (documented limit: 200 position requests per 10 s).
+const recordCache = new TtlCache(10 * 60_000, 5000);
+export const traderRecord = (wallet: string) => {
+  const w = wallet.toLowerCase();
+  return recordCache.get(w, async () => trackRecord(await settledPositions(w)));
+};
+
+/**
+ * Track records of many wallets. A few failed lookups come back as null. When more than a tenth fail (usually Polymarket
+ * refusing us), the whole call fails and stops asking, so nobody pays for a report without its main part.
+ */
+async function traderRecords(wallets: string[]) {
+  let failed = 0;
+  const tooMany = () => failed > wallets.length / 10;
+  return mapLimit(wallets, PARALLEL, async (w) => {
+    const r = tooMany() ? null : await traderRecord(w).catch(() => (failed++, null));
+    if (tooMany()) throw new UpstreamError("Polymarket trader lookups are failing right now, try again in a few minutes");
+    return r;
+  });
 }
 
 /** Full profile of one wallet: track record, open book, recent trades. */
@@ -265,7 +342,7 @@ export async function topTraders(opts: { period: "day" | "week" | "month" | "all
     `${DATA}/leaderboard?limit=${opts.limit}&time_period=${opts.period}&category=${opts.category}&sort_by=${opts.sortBy === "volume" ? "VOLUME" : "PNL"}`,
   );
   const board = res.data ?? [];
-  const records = await mapLimit(board, 5, (r) => traderRecord(r.user_id).catch(() => null));
+  const records = await traderRecords(board.map((r) => r.user_id));
   const items = board.map((r, i) => ({
     rank: r.rank,
     wallet: r.user_id,
@@ -278,21 +355,17 @@ export async function topTraders(opts: { period: "day" | "week" | "month" | "all
   return { ...opts, count: items.length, items };
 }
 
-/** Large trades with the trader's track record attached, and the money flow of proven traders only. */
-export async function smartMoney(opts: { minUsd: number; limit: number; slug?: string; enrich?: number }) {
-  let url = `${DATA}/trades?limit=${opts.limit}&filterType=CASH&filterAmount=${opts.minUsd}`;
-  if (opts.slug) {
-    const list = await get<Json[]>(`${GAMMA}/markets?slug=${encodeURIComponent(opts.slug)}`);
-    if (!list.length) return null;
-    url += `&condition_id=${list[0].conditionId}`;
-  }
-  const trades = ((await get<{ data: Json[] }>(url)).data ?? []).map(shapeTrade);
+/** Large trades on open markets with the trader's track record attached, and the money flow of proven traders only. */
+export async function smartMoney(opts: ReportOpts & { slug?: string; enrich?: number }) {
+  const only = opts.slug ? await findMarket(opts.slug) : undefined;
+  if (only === null) return null;
+  const { trades, scan, topFlows } = await largeTrades(opts, only);
 
   // Enrich the wallets that moved the most money (bounded, to keep the call fast).
   const byWallet = new Map<string, number>();
   for (const t of trades) byWallet.set(t.wallet, (byWallet.get(t.wallet) ?? 0) + t.usd);
   const wallets = [...byWallet.entries()].sort((a, b) => b[1] - a[1]).slice(0, opts.enrich ?? 40).map(([w]) => w);
-  const recs = await mapLimit(wallets, 5, (w) => traderRecord(w).catch(() => null));
+  const recs = await traderRecords(wallets);
   const recOf = new Map(wallets.map((w, i) => [w, recs[i]]));
 
   const annotated = trades.map((t) => {
@@ -305,11 +378,13 @@ export async function smartMoney(opts: { minUsd: number; limit: number; slug?: s
   return {
     minUsd: opts.minUsd,
     market: opts.slug ?? null,
+    ...(only ? { marketStatus: only.closed ? "closed" : "open" } : {}),
     count: annotated.length,
     smartTrades: smart.length,
+    scan,
     tiers,
-    smartFlows: flows(smart).slice(0, 10),
-    allFlows: flows(trades).slice(0, 10),
+    smartFlows: topFlows(smart),
+    allFlows: topFlows(trades),
     trades: annotated,
     method: "tier from each wallet's most recent settled positions (up to 500 closed and 500 unredeemed, so losses left in the wallet count; PnL before fees): sharp = win rate ≥55%, profit factor ≥1.3, net profit; needs ≥20 decided positions",
   };

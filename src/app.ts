@@ -106,6 +106,8 @@ const clamp = (v: string | undefined, def: number, lo: number, hi: number) => {
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : def;
 };
 
+const flag = (v: string | undefined) => v === "true" || v === "1";
+
 export function createApp(o: AppOptions) {
   const app = new Hono();
   const log = o.log ?? ((l) => console.log(JSON.stringify(l)));
@@ -269,6 +271,7 @@ export function createApp(o: AppOptions) {
     c.json(await pm.whales({
       minUsd: clamp(c.req.query("min"), 10_000, 100, 1e9),
       limit: clamp(c.req.query("limit"), 200, 1, 500),
+      includeClosed: flag(c.req.query("includeClosed")),
     })),
   );
 
@@ -296,6 +299,7 @@ export function createApp(o: AppOptions) {
     const data = await pm.smartMoney({
       minUsd: clamp(c.req.query("min"), 10_000, 1000, 1e9),
       limit: clamp(c.req.query("limit"), 200, 1, 500),
+      includeClosed: flag(c.req.query("includeClosed")),
       slug,
     });
     return data ? c.json(data) : c.json({ error: "not_found" }, 404);

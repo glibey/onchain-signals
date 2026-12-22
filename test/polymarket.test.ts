@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { flows, market, shapeMarket, shapeTrade, settledPositions, smartMoney, topTraders, trackRecord, trader } from "../src/polymarket.js";
+import { flows, market, shapeMarket, shapeTrade, settledPositions, smartMoney, topTraders, trackRecord, trader, whales } from "../src/polymarket.js";
 
 const rawTrade = (o: Partial<Record<string, unknown>>) => ({
   proxy_wallet: "0xw1", side: "BUY", size: 1000, price: 0.5, timestamp: 1795514771,
@@ -57,6 +57,62 @@ describe("market()", () => {
   it("returns null for an unknown slug", async () => {
     vi.stubGlobal("fetch", async () => new Response("[]"));
     await expect(market("nope", 5000)).resolves.toBeNull();
+  });
+
+  it("finds a finished market and says who won instead of giving live signals", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      const over = { ...rawMarket, slug: "over", conditionId: "0xover", closed: true, outcomePrices: '["0","1"]', liquidityNum: 0, spread: 0.5 };
+      if (url.includes("gamma-api")) return new Response(JSON.stringify(url.includes("closed=true") ? [over] : [])); // as Gamma does
+      return new Response(JSON.stringify({ data: [rawTrade({ size: 40000, price: 0.5 })] }));
+    });
+    const m = (await market("over", 5000))!;
+    expect(m).toMatchObject({ status: "closed", winner: "No", whaleFlow: { largeTrades: 1 } });
+    expect(m.signal.notes).toEqual(['market is closed: "No" won; prices and whale flow below are history, not a signal']);
+  });
+});
+
+describe("whales()", () => {
+  const gamma = (slug: string, yes: number) => ({ ...rawMarket, slug, conditionId: `0x${slug}`, outcomePrices: JSON.stringify([`${yes}`, `${1 - yes}`]) });
+  const on = (slug: string, o = {}) => rawTrade({ slug, condition_id: `0x${slug || "combo"}`, size: 40000, ...o });
+  // an open market, a finished one, an open one whose result is practically known, and a combo (Polymarket gives those no slug)
+  const trades = [on("live"), on("over"), on("known", { price: 0.998 }), on("", { outcome: "" })];
+  const serve = (rows = trades) => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url);
+      return new Response(JSON.stringify(url.includes("gamma-api") ? [gamma("live", 0.62), gamma("known", 0.998)] : { data: rows }));
+    });
+    return urls;
+  };
+
+  it("covers only open markets, and ranks flows whose outcome is not decided yet", async () => {
+    const urls = serve();
+    const r = await whales({ minUsd: 10_001, limit: 200 });
+    expect(r.trades.map((t) => t.slug)).toEqual(["live", "known"]);
+    expect(r.trades[0]).not.toHaveProperty("marketOpen");
+    expect(r.topFlows).toEqual([{ market: "Will X happen?", slug: "live", outcome: "Yes", netUsd: 20000, trades: 1, uniqueWallets: 1, price: 0.62 }]);
+    expect(r).toMatchObject({ count: 2, scan: { trades: 4, onOpenMarkets: 2 } });
+    expect(urls.find((u) => u.includes("gamma-api"))).toContain("closed=false");
+  });
+
+  it("applies the limit to what is left, not to finished games", async () => {
+    serve([on("over"), on("over"), on("live")]);
+    expect((await whales({ minUsd: 10_002, limit: 1 })).trades.map((t) => t.slug)).toEqual(["live"]);
+  });
+
+  it("covers everything on request and marks what is still open", async () => {
+    serve();
+    const r = await whales({ minUsd: 10_003, limit: 200, includeClosed: true });
+    expect(r.trades.map((t) => [t.slug, t.marketOpen])).toEqual([["live", true], ["over", false], ["known", true], ["", false]]);
+    expect(r.topFlows).toHaveLength(4);
+    expect(r.topFlows.find((f) => f.slug === "over")).toMatchObject({ price: null, marketOpen: false });
+  });
+
+  it("asks about many markets in batches of 50", async () => {
+    const urls = serve([...Array(120).keys()].map((i) => on(`m${i}`)));
+    await whales({ minUsd: 10_004, limit: 200 });
+    const sizes = urls.filter((u) => u.includes("gamma-api")).map((u) => u.split("condition_ids=").length - 1);
+    expect(sizes).toEqual([50, 50, 20]);
   });
 });
 
@@ -150,18 +206,53 @@ describe("topTraders() and smartMoney()", () => {
     expect(r.items[0]).toMatchObject({ rank: 1, name: "alice", pnl: 1000, record: { tier: "sharp", winRate: 1 } });
   });
 
-  it("counts only proven traders in smart flow", async () => {
+  /** Trades on the open market will-x unless they say otherwise; `positions` answers the wallet lookups. */
+  const serve = (trades: any[], positions: (url: string) => Response, markets: (url: string) => any[] = () => [rawMarket]) => {
+    const asked: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
-      if (url.includes("/trades")) return new Response(JSON.stringify({ data: [
-        rawTrade({ proxy_wallet: "0xsharp", size: 40000 }),
-        rawTrade({ proxy_wallet: "0xnew", size: 40000, outcome: "No" }),
-      ] }));
-      return new Response(JSON.stringify(url.includes("0xsharp") && url.includes("status=CLOSED") ? winners : none));
+      if (url.includes("gamma-api")) return new Response(JSON.stringify(markets(url)));
+      if (url.includes("/trades")) return new Response(JSON.stringify({ data: trades }));
+      asked.push(new URL(url).searchParams.get("user")!);
+      return positions(url);
     });
+    return asked;
+  };
+  const ok = (url: string) => new Response(JSON.stringify(url.includes("status=CLOSED") ? winners : none));
+
+  it("counts only proven traders in smart flow", async () => {
+    serve([rawTrade({ proxy_wallet: "0xsharp", size: 40000 }), rawTrade({ proxy_wallet: "0xnew", size: 40000, outcome: "No" })],
+      (url) => (url.includes("0xsharp") ? ok(url) : new Response(JSON.stringify(none))));
     const r = (await smartMoney({ minUsd: 10000, limit: 10 }))!;
     expect(r.smartTrades).toBe(1);
-    expect(r.smartFlows).toEqual([expect.objectContaining({ outcome: "Yes", netUsd: 20000 })]);
+    expect(r.smartFlows).toEqual([expect.objectContaining({ outcome: "Yes", netUsd: 20000, price: 0.62 })]);
     expect(r.allFlows).toHaveLength(2);
     expect(r.tiers).toEqual({ sharp: 1, unproven: 1 });
+  });
+
+  it("does not look up traders who are only on finished markets, nor the same trader twice", async () => {
+    const trades = [rawTrade({ proxy_wallet: "0xlive1" }), rawTrade({ proxy_wallet: "0xover1", slug: "over", condition_id: "0xover" })];
+    const asked = serve(trades, ok);
+    await smartMoney({ minUsd: 10_005, limit: 10 });
+    expect(asked).toEqual(["0xlive1", "0xlive1"]); // closed and unredeemed positions
+    await smartMoney({ minUsd: 10_006, limit: 10 }); // another report a moment later
+    expect(asked).toHaveLength(2);
+  });
+
+  it("covers one finished market when asked for it by name", async () => {
+    const over = { ...rawMarket, slug: "over-2", conditionId: "0xover2", closed: true, outcomePrices: '["1","0"]' };
+    serve([rawTrade({ proxy_wallet: "0xlive2", slug: "over-2" })], ok, (url) => (url.includes("closed=true") ? [over] : []));
+    const r = (await smartMoney({ minUsd: 10_007, limit: 10, slug: "over-2" }))!;
+    expect(r).toMatchObject({ marketStatus: "closed", count: 1, smartFlows: [{ outcome: "Yes", price: 1 }] });
+  });
+
+  it("fails, so that nobody is charged, when Polymarket refuses the trader lookups", async () => {
+    const crowd = (id: string, n: number) => [...Array(n).keys()].map((i) => rawTrade({ proxy_wallet: `0x${id}${i}` }));
+    const refused = () => new Response("", { status: 429 });
+    const asked = serve(crowd("a", 40), refused);
+    await expect(smartMoney({ minUsd: 10_008, limit: 200 })).rejects.toThrow(/trader lookups are failing/);
+    expect(asked).toHaveLength(40); // two requests for each of the first 20 wallets, then it gives up instead of asking about all 40
+    // two failures out of 20 are tolerated and shown as unknown
+    serve(crowd("b", 20), (url) => (/user=0xb[01]&/.test(url) ? refused() : ok(url)));
+    expect((await smartMoney({ minUsd: 10_009, limit: 200 }))!.tiers).toEqual({ unknown: 2, sharp: 18 });
   });
 });

@@ -5,8 +5,8 @@
 Prediction-market intelligence for AI agents, paid per call in USDC via [x402](https://x402.org). No sign-up, no API keys: your agent pays a cent or two per request from its own wallet.
 
 - **Market movers:** Polymarket markets with the biggest 1-day or 1-week price moves, filtered by volume.
-- **Whale trades:** recent large trades and the net money flow per market and outcome.
-- **Market analysis:** one market's prices, spread, liquidity, whale flow and plain-language signal notes.
+- **Whale trades:** recent large trades on open markets and the net money flow per market and outcome, with current prices.
+- **Market analysis:** one market's prices, spread, liquidity, whale flow and plain-language signal notes; for a finished market, which outcome won.
 - **Trader track records:** win rate, realized PnL, profit factor and a skill tier for any wallet, from its most recent settled positions, including losing bets that were never redeemed.
 - **Smart money:** large trades labelled with who made them, and the net flow of proven traders only.
 
@@ -17,15 +17,17 @@ Data comes from Polymarket's public APIs. This project is not affiliated with Po
 | Tool | Price | What it returns |
 |---|---|---|
 | `get_market_movers` | $0.01 | biggest price moves (`window` 1d/1w, `limit`, `minVolume`) |
-| `get_whale_trades` | $0.02 | large trades + net whale flow (`min` USD, `limit`) |
-| `analyze_market` | $0.01 | one market by slug or polymarket.com URL (`slug`, `min`) |
+| `get_whale_trades` | $0.02 | large trades on open markets + net whale flow (`min` USD, `limit`, `includeClosed`) |
+| `analyze_market` | $0.01 | one market, open or finished, by slug or polymarket.com URL (`slug`, `min`) |
 | `get_trader_profile` | $0.05 | one wallet: track record, skill tier, open book, recent trades (`wallet`) |
 | `get_top_traders` | $0.05 | leaderboard with win rates (`period`, `category`, `sortBy`, `limit`) |
-| `get_smart_money` | $0.05 | large trades with trader tiers + flow of proven traders (`min`, `limit`, optional `slug`) |
+| `get_smart_money` | $0.05 | large trades on open markets with trader tiers + flow of proven traders (`min`, `limit`, `includeClosed`, optional `slug`) |
 | `list_services` | free | catalog and current prices |
 | `wallet_status` | free | payer address, USDC balance, spend this session, receipts |
 
 Payments settle on **Base mainnet** in USDC. Failed calls (upstream error, unknown market or wallet) are not charged.
+
+**What the money-flow reports cover.** Most large Polymarket trades are on games that are already over, so `get_whale_trades` and `get_smart_money` keep only markets that are still open. Their flow rankings also skip outcomes priced above 0.99 or below 0.01, whose result is practically known. Pass `includeClosed: true` to get everything; each trade is then marked `marketOpen: true` or `false`.
 
 **Free trial:** the first call per day from each client (any paid tool, over HTTP or remote MCP) is free, no wallet needed. The `x-free-trial-remaining` response header shows what is left; after that the call answers 402 with the price.
 
