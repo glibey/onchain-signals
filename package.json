@@ -1,6 +1,6 @@
 {
   "name": "onchain-signals-mcp",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Pay-per-call Polymarket intelligence for AI agents: MCP server + x402 (USDC) API",
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
@@ -12,17 +12,27 @@
     "mcp": "tsx src/mcp.ts",
     "revenue": "tsx --env-file-if-exists=.env src/revenue.ts",
     "test": "vitest run",
-    "prepublishOnly": "tsc && vitest run",
-    "prod": "bash deploy/prod.sh"
+    "prepublishOnly": "echo 'This folder is the server. Publish the npm package with: npm run release' && exit 1",
+    "prod": "bash deploy/prod.sh",
+    "build:npm": "node scripts/build-npm.mjs",
+    "release": "npm run typecheck && npm test && npm run build:npm && npm publish ./dist-npm"
   },
   "keywords": [
     "mcp",
-    "x402",
+    "mcp-server",
+    "model-context-protocol",
     "polymarket",
+    "polymarket-mcp",
+    "polymarket-data",
     "prediction-markets",
+    "prediction-market",
+    "smart-money",
+    "whale-tracker",
+    "trading-signals",
     "ai-agents",
-    "base",
-    "usdc"
+    "x402",
+    "usdc",
+    "base"
   ],
   "author": "",
   "license": "MIT",
@@ -42,6 +52,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.1"
@@ -51,8 +62,8 @@
   },
   "files": [
     "dist",
-    "README.md",
-    "LICENSE"
+    "CHANGELOG.md",
+    "THIRD-PARTY-LICENSES.txt"
   ],
   "engines": {
     "node": ">=22.5"

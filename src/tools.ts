@@ -12,7 +12,7 @@ const moversInput = {
 };
 const whalesInput = {
   min: z.number().min(100).default(10000).describe("Only count trades of at least this size, in USD"),
-  limit: z.number().int().min(1).max(500).default(200).describe("Return at most this many trades, newest first (1-500)"),
+  limit: z.number().int().min(1).max(500).default(50).describe("How many trades to list, newest first (1-500). Totals and flows cover every large trade found, whatever the limit"),
   includeClosed: z.boolean().default(false).describe("Also cover finished markets (marked marketOpen: false) and outcomes priced above 0.99 or below 0.01. By default trades are on open markets only, and flows skip outcomes that are practically decided"),
 };
 const marketInput = {
@@ -31,13 +31,13 @@ const topInput = {
 };
 const smartInput = {
   min: z.number().min(1000).default(10000).describe("Only consider trades of at least this size, in USD"),
-  limit: z.number().int().min(1).max(500).default(200).describe("Return at most this many trades, newest first (1-500)"),
+  limit: z.number().int().min(1).max(500).default(50).describe("How many trades to list, newest first (1-500). Totals and flows cover every large trade found, whatever the limit"),
   slug: z.string().optional().describe("Optional market slug or polymarket.com link to restrict to one market, open or finished; omit for all open markets"),
   includeClosed: z.boolean().default(false).describe("Also cover finished markets (marked marketOpen: false) and outcomes priced above 0.99 or below 0.01. By default trades are on open markets only, and flows skip outcomes that are practically decided"),
 };
 
 type Shape = Record<string, z.ZodTypeAny>;
-export const VERSION = "0.4.3"; // keep in sync with package.json and server.json (checked by tests)
+export const VERSION = "0.4.4"; // keep in sync with package.json and server.json (checked by tests)
 
 /** MCP tool annotations: every tool only reads public market data. */
 export const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } as const;
@@ -73,7 +73,7 @@ export const TOOLS = {
     input: whalesInput,
     path: (a) => `/v1/whales?${qs(a)}`,
     run: (a) => pm.whales({ minUsd: a.min, limit: a.limit, includeClosed: a.includeClosed }),
-    example: { query: { min: 10000 }, output: { minUsd: 10000, count: 1, topFlows: [{ market: "Will X happen?", outcome: "Yes", netUsd: 25000, uniqueWallets: 2, price: 0.62 }], trades: [] } },
+    example: { query: { min: 10000 }, output: { minUsd: 10000, count: 96, listed: 50, topFlows: [{ market: "Will X happen?", outcome: "Yes", netUsd: 25000, uniqueWallets: 2, topWallet: "0x…", price: 0.62 }], trades: [] } },
   }),
   analyze_market: tool({
     route: "GET /v1/market/:slug",
@@ -125,7 +125,7 @@ export const TOOLS = {
       if (!r) throw new Error(`market not found: ${a.slug}`);
       return r;
     },
-    example: { query: { min: 10000 }, output: { count: 88, smartTrades: 35, smartFlows: [{ market: "Will X happen?", outcome: "Yes", netUsd: 359081, uniqueWallets: 2, price: 0.62 }] } },
+    example: { query: { min: 10000 }, output: { count: 88, smartTrades: 35, listed: 50, smartFlows: [{ market: "Will X happen?", outcome: "Yes", netUsd: 359081, uniqueWallets: 2, topWallet: "0x…", price: 0.62 }] } },
   }),
 };
 

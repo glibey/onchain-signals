@@ -47,7 +47,6 @@ async function buy(path) {
 
 const usd = (n) => `${n < 0 ? "-" : ""}$${Math.abs(Math.round(n)).toLocaleString("en-US")}`;
 const pct = (n) => (n == null ? "n/a" : `${Math.round(n * 100)}%`);
-const PROVEN = new Set(["sharp", "profitable"]);
 
 const report = await buy(`/v1/smart-money?min=${MIN_USD}`);
 if (!report) process.exit(1);
@@ -62,16 +61,10 @@ for (const flow of buying) {
   console.log(`${flow.market} -> ${flow.outcome} (now ${pct(flow.price)})`);
   console.log(`  proven traders: net ${usd(flow.netUsd)} from ${flow.uniqueWallets} wallet(s)${all ? `; everyone: net ${usd(all.netUsd)}` : ""}`);
 
-  // The lead is the proven trader who bought the most of this outcome.
-  const bought = new Map();
-  for (const t of report.trades)
-    if (t.slug === flow.slug && t.outcome === flow.outcome && t.side === "BUY" && PROVEN.has(t.traderTier))
-      bought.set(t.wallet, (bought.get(t.wallet) ?? 0) + t.usd);
-  const [lead] = [...bought].sort((a, b) => b[1] - a[1]);
-  const p = lead && (await buy(`/v1/trader/${lead[0]}`));
+  const p = await buy(`/v1/trader/${flow.topWallet}`); // the proven trader who put in the most
   if (p) {
     const r = p.record;
-    console.log(`  lead: ${p.name ?? p.wallet.slice(0, 10)}, bought ${usd(lead[1])}`);
+    console.log(`  lead: ${p.name ?? p.wallet.slice(0, 10)}`);
     console.log(`  record: ${r.tier}, wins ${pct(r.winRate)} of ${r.wins + r.losses}, PnL ${usd(r.realizedPnl)}, profit factor ${r.profitFactor ?? "n/a"}`);
   }
   console.log();

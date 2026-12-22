@@ -24,19 +24,26 @@ describe("shaping", () => {
   it("computes trade USD as size × price", () => {
     expect(shapeTrade(rawTrade({ size: 36621.87, price: 0.67 })).usd).toBe(24536.65);
   });
+
+  it("names a trader only if there is a name: generated ones just repeat the address", () => {
+    const generated = "0x8B4bcA1D794779E66e023D44391B2A86C5ab541B-1769764313952";
+    const names = [{ name: "alice" }, { name: generated, pseudonym: "Quiet-Fox" }, { name: generated }, {}];
+    expect(names.map((o) => shapeTrade(rawTrade(o)).trader)).toEqual(["alice", "Quiet-Fox", null, null]);
+  });
 });
 
 describe("flows", () => {
-  it("nets buys against sells per outcome and counts unique wallets", () => {
+  it("nets buys against sells per outcome and names the wallet that moved the most", () => {
     const t = [
       rawTrade({ size: 20000, price: 0.5 }), // +10k Yes
       rawTrade({ size: 10000, price: 0.5, proxy_wallet: "0xw2" }), // +5k Yes
-      rawTrade({ size: 4000, price: 0.5, side: "SELL" }), // -2k Yes
+      rawTrade({ size: 16000, price: 0.5, side: "SELL" }), // -8k Yes, so the first wallet is left with +2k
       rawTrade({ size: 2000, price: 0.5, outcome: "No" }), // +1k No
+      rawTrade({ size: 6000, price: 0.5, outcome: "No", side: "SELL", proxy_wallet: "0xw3" }), // -3k No
     ].map(shapeTrade);
     expect(flows(t)).toEqual([
-      { market: "Will X happen?", slug: "will-x", outcome: "Yes", netUsd: 13000, trades: 3, uniqueWallets: 2 },
-      { market: "Will X happen?", slug: "will-x", outcome: "No", netUsd: 1000, trades: 1, uniqueWallets: 1 },
+      { market: "Will X happen?", slug: "will-x", outcome: "Yes", netUsd: 7000, trades: 3, uniqueWallets: 2, topWallet: "0xw2" },
+      { market: "Will X happen?", slug: "will-x", outcome: "No", netUsd: -2000, trades: 2, uniqueWallets: 2, topWallet: "0xw3" },
     ]);
   });
 });
@@ -158,14 +165,17 @@ describe("whales()", () => {
     const r = await whales({ minUsd: 10_001, limit: 200 });
     expect(r.trades.map((t) => t.slug)).toEqual(["live", "known"]);
     expect(r.trades[0]).not.toHaveProperty("marketOpen");
-    expect(r.topFlows).toEqual([{ market: "Will X happen?", slug: "live", outcome: "Yes", netUsd: 20000, trades: 1, uniqueWallets: 1, price: 0.62 }]);
-    expect(r).toMatchObject({ count: 2, scan: { trades: 4, onOpenMarkets: 2 } });
+    expect(r.topFlows).toEqual([{ market: "Will X happen?", slug: "live", outcome: "Yes", netUsd: 20000, trades: 1, uniqueWallets: 1, topWallet: "0xw1", price: 0.62 }]);
+    expect(r).toMatchObject({ count: 2, listed: 2, scan: { trades: 4, onOpenMarkets: 2 } });
     expect(urls.find((u) => u.includes("gamma-api"))).toContain("closed=false");
   });
 
-  it("applies the limit to what is left, not to finished games", async () => {
-    serve([on("over"), on("over"), on("live")]);
-    expect((await whales({ minUsd: 10_002, limit: 1 })).trades.map((t) => t.slug)).toEqual(["live"]);
+  it("shortens the list of trades on open markets, not what the flows are made of", async () => {
+    serve([on("over"), on("over"), on("live"), on("live", { proxy_wallet: "0xw2" }), on("live", { proxy_wallet: "0xw3" })]);
+    const r = await whales({ minUsd: 10_002, limit: 1 });
+    expect(r.trades.map((t) => t.slug)).toEqual(["live"]);
+    expect(r).toMatchObject({ count: 3, listed: 1, topFlows: [{ netUsd: 60000, uniqueWallets: 3 }] });
+    expect(Object.keys(r.trades[0])).toEqual(["wallet", "trader", "side", "outcome", "usd", "price", "time", "market", "slug"]);
   });
 
   it("covers everything on request and marks what is still open", async () => {
@@ -295,6 +305,13 @@ describe("topTraders() and smartMoney()", () => {
     expect(r.smartFlows).toEqual([expect.objectContaining({ outcome: "Yes", netUsd: 20000, price: 0.62 })]);
     expect(r.allFlows).toHaveLength(2);
     expect(r.tiers).toEqual({ sharp: 1, unproven: 1 });
+  });
+
+  it("judges every trade it found, however few it lists", async () => {
+    serve([rawTrade({ proxy_wallet: "0xs1", size: 40000 }), rawTrade({ proxy_wallet: "0xs2", size: 60000 })], ok);
+    const r = (await smartMoney({ minUsd: 10_012, limit: 1 }))!;
+    expect(r).toMatchObject({ count: 2, smartTrades: 2, listed: 1, tiers: { sharp: 2 }, smartFlows: [{ netUsd: 50000, topWallet: "0xs2" }] });
+    expect(r.trades).toEqual([expect.objectContaining({ wallet: "0xs1", traderTier: "sharp" })]);
   });
 
   it("does not look up traders who are only on finished markets, nor the same trader twice", async () => {

@@ -271,7 +271,7 @@ export function createApp(o: AppOptions) {
   app.get("/v1/whales", async (c) =>
     c.json(await pm.whales({
       minUsd: clamp(c.req.query("min"), 10_000, 100, 1e9),
-      limit: clamp(c.req.query("limit"), 200, 1, 500),
+      limit: clamp(c.req.query("limit"), 50, 1, 500),
       includeClosed: flag(c.req.query("includeClosed")),
     })),
   );
@@ -299,7 +299,7 @@ export function createApp(o: AppOptions) {
     const slug = c.req.query("slug") || undefined;
     const data = await pm.smartMoney({
       minUsd: clamp(c.req.query("min"), 10_000, 1000, 1e9),
-      limit: clamp(c.req.query("limit"), 200, 1, 500),
+      limit: clamp(c.req.query("limit"), 50, 1, 500),
       includeClosed: flag(c.req.query("includeClosed")),
       slug,
     });

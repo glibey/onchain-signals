@@ -306,6 +306,19 @@ describe("free trial", () => {
     expect([await count(""), await count("&includeClosed=false"), await count("&includeClosed=true")]).toEqual([0, 0, 1]);
   });
 
+  it("lists 50 trades unless asked for more, over HTTP as in MCP", async () => {
+    const trades = [...Array(60).keys()].map((i) => ({ proxy_wallet: `0x${i}`, side: "BUY", size: 50000, price: 0.5, timestamp: 1795514771, title: "Live", slug: "live", outcome: "Yes", condition_id: "0xlive" }));
+    const live = { slug: "live", conditionId: "0xlive", outcomes: '["Yes","No"]', outcomePrices: '["0.6","0.4"]' };
+    vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(url.includes("gamma-api") ? [live] : { data: url.includes("/trades") ? trades : [] })));
+    const { app } = trialSetup(4);
+    const { TOOLS } = await import("../src/tools.js");
+    for (const [path, tool] of [["/v1/whales", TOOLS.get_whale_trades], ["/v1/smart-money", TOOLS.get_smart_money]] as const) {
+      const sizes = async (q: string) => { const r = await (await app.request(`${path}?min=23456${q}`, ip("1.1.1.1"))).json(); return [r.count, r.listed, r.trades.length]; };
+      expect([await sizes(""), await sizes("&limit=500")]).toEqual([[60, 50, 50], [60, 60, 60]]);
+      expect(tool.input.limit.parse(undefined)).toBe(50);
+    }
+  });
+
   it("does not use up the quota on failed calls", async () => {
     upstream(false);
     const { app } = trialSetup(1);

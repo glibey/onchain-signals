@@ -15,7 +15,8 @@ export function paidOutcome(r: any): McpOutcome {
   return r?._meta?.["x402/payment-response"] ? "paid" : "error";
 }
 
-const text = (v: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(v, null, 2) }] });
+// Not indented: whitespace is a fifth of a report, and MCP clients cut off or hide answers that are too long.
+const text = (v: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(v) }] });
 
 export function remoteMcp(o: Opts) {
   // Payment wrappers need the facilitator's supported kinds, so build them once, on first use.
