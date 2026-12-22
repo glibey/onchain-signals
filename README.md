@@ -18,7 +18,7 @@ Data comes from Polymarket's public APIs. This project is not affiliated with Po
 |---|---|---|
 | `get_market_movers` | $0.01 | biggest price moves (`window` 1d/1w, `limit`, `minVolume`) |
 | `get_whale_trades` | $0.02 | large trades on open markets + net whale flow (`min` USD, `limit`, `includeClosed`) |
-| `analyze_market` | $0.01 | one market, open or finished, by slug or polymarket.com URL (`slug`, `min`) |
+| `analyze_market` | $0.01 | one market, open or finished, by slug or polymarket.com link (`slug`, `min`) |
 | `get_trader_profile` | $0.05 | one wallet: track record, skill tier, open book, recent trades (`wallet`) |
 | `get_top_traders` | $0.05 | leaderboard with win rates (`period`, `category`, `sortBy`, `limit`) |
 | `get_smart_money` | $0.05 | large trades on open markets with trader tiers + flow of proven traders (`min`, `limit`, `includeClosed`, optional `slug`) |
@@ -28,6 +28,8 @@ Data comes from Polymarket's public APIs. This project is not affiliated with Po
 Payments settle on **Base mainnet** in USDC. Failed calls (upstream error, unknown market or wallet) are not charged.
 
 **What the money-flow reports cover.** Most large Polymarket trades are on games that are already over, so `get_whale_trades` and `get_smart_money` keep only markets that are still open. Their flow rankings also skip outcomes priced above 0.99 or below 0.01, whose result is practically known. Pass `includeClosed: true` to get everything; each trade is then marked `marketOpen: true` or `false`.
+
+**Links.** `slug` takes a market slug or any polymarket.com market, event or game link. A game link means the market on who wins (soccer has three: each team and the draw). If the link opens an event with several markets and picks none of them, the answer is a list of their slugs, not charged. In HTTP paths and queries, URL-encode the link.
 
 **Free trial:** the first call per day from each client (any paid tool, over HTTP or remote MCP) is free, no wallet needed. The `x-free-trial-remaining` response header shows what is left; after that the call answers 402 with the price.
 

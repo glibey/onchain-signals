@@ -111,6 +111,29 @@ describe("paid endpoints", () => {
     expect(facilitator.settle).not.toHaveBeenCalled();
   });
 
+  it("take polymarket.com links inside the path, for the same price", async () => {
+    const { TOOLS } = await import("../src/tools.js");
+    const linked = { slug: "linked", conditionId: "0xlinked", outcomes: '["Yes","No"]', outcomePrices: '["0.6","0.4"]', active: true, closed: false };
+    vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(
+      url.includes("/events?") ? [{ slug: "pair", markets: [linked, { ...linked, slug: "other" }] }]
+      : url.includes("slug=linked&closed=false") ? [linked]
+      : url.includes("gamma-api") ? [] : { data: [] })));
+    const { app, payFetch, facilitator } = setup();
+    const one = TOOLS.analyze_market.path({ slug: "https://polymarket.com/event/pair/linked?tid=1", min: 5000 });
+    expect((await app.request(one)).status).toBe(402);
+    const res = await payFetch(`http://local.test${one}`);
+    expect([res.status, (await res.json()).slug]).toEqual([200, "linked"]);
+    expect(facilitator.settle).toHaveBeenCalledTimes(1);
+    // a link to the whole event is only a choice to make: nothing is charged
+    for (const path of [TOOLS.analyze_market.path({ slug: "https://polymarket.com/event/pair", min: 5000 }), "/v1/smart-money?slug=https%3A%2F%2Fpolymarket.com%2Fevent%2Fpair"]) {
+      expect((await app.request(path)).status).toBe(402);
+      const several = await payFetch(`http://local.test${path}`);
+      expect(several.status).toBe(404);
+      expect(await several.json()).toEqual({ error: "several_markets", message: expect.stringContaining("slugs: linked, other") });
+    }
+    expect(facilitator.settle).toHaveBeenCalledTimes(1);
+  });
+
   it("price analyze_market at $0.01", async () => {
     const { app } = setup();
     const res = await app.request("/v1/market/will-x");

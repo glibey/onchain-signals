@@ -137,6 +137,7 @@ export function createApp(o: AppOptions) {
 
   // Any upstream failure becomes a 5xx, and x402 never settles a payment for a response >= 400.
   app.onError((err, c) => {
+    if (err instanceof pm.SeveralMarkets) return c.json({ error: "several_markets", message: err.message }, 404);
     console.error(err);
     return c.json({ error: "upstream_error", message: err.message }, 502);
   });

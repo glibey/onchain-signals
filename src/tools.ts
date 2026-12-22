@@ -16,7 +16,7 @@ const whalesInput = {
   includeClosed: z.boolean().default(false).describe("Also cover finished markets (marked marketOpen: false) and outcomes priced above 0.99 or below 0.01. By default trades are on open markets only, and flows skip outcomes that are practically decided"),
 };
 const marketInput = {
-  slug: z.string().min(1).describe("Market slug or polymarket.com URL, e.g. 'new-nvidia-ceo-named-by-december-31-2026'"),
+  slug: z.string().min(1).describe("Market slug or polymarket.com link, e.g. 'new-nvidia-ceo-named-by-december-31-2026'. If a link opens an event with several markets, the answer is a free list of their slugs to choose from"),
   min: z.number().min(100).default(5000).describe("Trades of at least this size (USD) count as whale trades in the flow analysis"),
 };
 
@@ -32,11 +32,9 @@ const topInput = {
 const smartInput = {
   min: z.number().min(1000).default(10000).describe("Only consider trades of at least this size, in USD"),
   limit: z.number().int().min(1).max(500).default(200).describe("Return at most this many trades, newest first (1-500)"),
-  slug: z.string().optional().describe("Optional market slug or polymarket.com URL to restrict to one market, open or finished; omit for all open markets"),
+  slug: z.string().optional().describe("Optional market slug or polymarket.com link to restrict to one market, open or finished; omit for all open markets"),
   includeClosed: z.boolean().default(false).describe("Also cover finished markets (marked marketOpen: false) and outcomes priced above 0.99 or below 0.01. By default trades are on open markets only, and flows skip outcomes that are practically decided"),
 };
-
-const toSlug = (s: string) => s.replace(/^.*\/market\//, "").replace(/[?#].*$/, "");
 
 type Shape = Record<string, z.ZodTypeAny>;
 export const VERSION = "0.4.3"; // keep in sync with package.json and server.json (checked by tests)
@@ -83,10 +81,10 @@ export const TOOLS = {
     title: "Analyze one market",
     description: "One Polymarket market by slug, open or finished: prices, spread, liquidity, whale flow and plain-language signal notes; for a finished market, which outcome won.",
     input: marketInput,
-    path: (a) => `/v1/market/${encodeURIComponent(toSlug(a.slug))}?${qs({ min: a.min })}`,
+    path: (a) => `/v1/market/${encodeURIComponent(a.slug)}?${qs({ min: a.min })}`,
     run: async (a) => {
-      const m = await pm.market(toSlug(a.slug), a.min);
-      if (!m) throw new Error(`market not found: ${toSlug(a.slug)}`);
+      const m = await pm.market(a.slug, a.min);
+      if (!m) throw new Error(`market not found: ${a.slug}`);
       return m;
     },
     example: { output: { status: "open", slug: "will-x", question: "Will X happen?", signal: { notes: ['whales net buying "Yes" ($20,000)'] } } },
@@ -121,10 +119,10 @@ export const TOOLS = {
     title: "Smart money flow",
     description: "Recent large Polymarket trades on markets that are still open, labelled with each trader's track record, plus the net money flow of proven (sharp/profitable) traders only, with current prices. Optionally for one market.",
     input: smartInput,
-    path: (a) => `/v1/smart-money?${qs({ ...a, slug: a.slug ? toSlug(a.slug) : undefined })}`,
+    path: (a) => `/v1/smart-money?${qs(a)}`,
     run: async (a) => {
-      const r = await pm.smartMoney({ minUsd: a.min, limit: a.limit, includeClosed: a.includeClosed, slug: a.slug ? toSlug(a.slug) : undefined });
-      if (!r) throw new Error(`market not found: ${toSlug(a.slug!)}`);
+      const r = await pm.smartMoney({ minUsd: a.min, limit: a.limit, includeClosed: a.includeClosed, slug: a.slug });
+      if (!r) throw new Error(`market not found: ${a.slug}`);
       return r;
     },
     example: { query: { min: 10000 }, output: { count: 88, smartTrades: 35, smartFlows: [{ market: "Will X happen?", outcome: "Yes", netUsd: 359081, uniqueWallets: 2, price: 0.62 }] } },

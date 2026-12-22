@@ -38,12 +38,51 @@ export function shapeMarket(m: Json) {
 }
 
 /** A market by slug, open or closed. Gamma leaves closed markets out unless asked for them. */
-async function findMarket(slug: string): Promise<Json | null> {
+async function marketBySlug(slug: string): Promise<Json | null> {
   for (const closed of [false, true]) {
     const [m] = await get<Json[]>(`${GAMMA}/markets?slug=${encodeURIComponent(slug)}&closed=${closed}`);
     if (m) return m;
   }
   return null;
+}
+
+const LISTED = 20; // slugs offered when an event has several markets
+
+/** An event with several markets and none of them picked: nothing to sell yet, only a choice to offer (free of charge). */
+export class SeveralMarkets extends Error {
+  constructor(event: string, markets: Json[]) {
+    const slugs = [...markets].sort((a, b) => (b.volume24hr ?? 0) - (a.volume24hr ?? 0)).map((m) => m.slug);
+    const more = slugs.length > LISTED ? ` and ${slugs.length - LISTED} more` : "";
+    super(`"${event}" is an event with ${slugs.length} markets. Ask again with one of their slugs: ${slugs.slice(0, LISTED).join(", ")}${more}`);
+  }
+}
+
+/** The one market an event stands for: its only one (only open one, if any is open), or the one on who wins the game. */
+async function marketOfEvent(slug: string): Promise<Json | null> {
+  const [event] = await getJson<Json[]>(`${GAMMA}/events?slug=${encodeURIComponent(slug)}`); // up to 1 MB, so not cached
+  const all: Json[] = (event?.markets ?? []).filter((m: Json) => m.active); // the others are placeholders ("Person AB")
+  const open = all.filter((m) => !m.closed);
+  const choice = open.length ? open : all;
+  if (!choice.length) return null;
+  const winner = choice.filter((m) => m.sportsMarketType === "moneyline"); // soccer has three: each team and the draw
+  const one = [choice, winner].find((ms) => ms.length === 1)?.[0];
+  if (!one) throw new SeveralMarkets(slug, choice);
+  return (await marketBySlug(one.slug)) ?? one; // looked up again, because prices inside an event answer lag behind
+}
+
+/**
+ * The market behind a slug or a polymarket.com link. Links name a market as /market/<market>, /event/<event>/<market> or
+ * /event/<event>?marketSlug=<market>; the others open a whole event: /event/<event>, /sports/<league>/<event>, /esports/…
+ */
+async function findMarket(ref: string): Promise<Json | null> {
+  const [path, query] = ref.trim().split("#")[0].split("?");
+  const parts = path.split("/").filter(Boolean);
+  const picked = new URLSearchParams(query).get("marketSlug");
+  const slug = picked || parts.at(-1);
+  if (!slug) return null; // Gamma answers an empty slug with some random market
+  return picked || parts.length === 1 || parts.at(-2) === "market" || parts.at(-3) === "event"
+    ? (await marketBySlug(slug)) ?? marketOfEvent(slug)
+    : (await marketOfEvent(slug)) ?? marketBySlug(slug);
 }
 
 /** Markets with the biggest price moves, weighted toward ones with real volume. */
@@ -146,9 +185,9 @@ export async function whales(opts: ReportOpts) {
   return { minUsd: opts.minUsd, count: trades.length, scan, topFlows: topFlows(trades), trades };
 }
 
-/** One market: price/liquidity snapshot + whale flow + a simple, explainable signal. For a finished market, who won. */
-export async function market(slug: string, minUsd: number) {
-  const raw = await findMarket(slug);
+/** One market, by slug or link: price/liquidity snapshot + whale flow + a simple, explainable signal. For a finished market, who won. */
+export async function market(ref: string, minUsd: number) {
+  const raw = await findMarket(ref);
   if (!raw) return null;
   const m = shapeMarket(raw);
   const winner = raw.closed ? m.outcomes.find((o) => o.price === 1)?.outcome ?? null : null;
@@ -377,7 +416,7 @@ export async function smartMoney(opts: ReportOpts & { slug?: string; enrich?: nu
 
   return {
     minUsd: opts.minUsd,
-    market: opts.slug ?? null,
+    market: only?.slug ?? null,
     ...(only ? { marketStatus: only.closed ? "closed" : "open" } : {}),
     count: annotated.length,
     smartTrades: smart.length,

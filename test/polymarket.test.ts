@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { flows, market, shapeMarket, shapeTrade, settledPositions, smartMoney, topTraders, trackRecord, trader, whales } from "../src/polymarket.js";
+import { flows, market, SeveralMarkets, shapeMarket, shapeTrade, settledPositions, smartMoney, topTraders, trackRecord, trader, whales } from "../src/polymarket.js";
 
 const rawTrade = (o: Partial<Record<string, unknown>>) => ({
   proxy_wallet: "0xw1", side: "BUY", size: 1000, price: 0.5, timestamp: 1795514771,
@@ -68,6 +68,74 @@ describe("market()", () => {
     const m = (await market("over", 5000))!;
     expect(m).toMatchObject({ status: "closed", winner: "No", whaleFlow: { largeTrades: 1 } });
     expect(m.signal.notes).toEqual(['market is closed: "No" won; prices and whale flow below are history, not a signal']);
+  });
+});
+
+describe("slugs and polymarket.com links", () => {
+  const m = (slug: string, o = {}) => ({ ...rawMarket, slug, conditionId: `0x${slug}`, active: true, closed: false, ...o });
+  const events: Record<string, any[]> = {
+    single: [m("only")],
+    ladder: [m("ladder", { volume24hr: 0 }), m("by-march", { volume24hr: 1 }), m("by-june", { volume24hr: 5 }), m("by-may", { closed: true }), m("person-ab", { active: false })],
+    game: [m("game-total", { sportsMarketType: "totals" }), m("a-vs-b", { sportsMarketType: "moneyline" })],
+    soccer: ["home", "draw", "away"].map((s) => m(s, { sportsMarketType: "moneyline" })),
+    renamed: [m("renamed", { closed: true }), m("new-date")], // named like a market that is over, with another one open
+    past: [m("past", { closed: true, sportsMarketType: "moneyline" }), m("past-total", { closed: true })],
+    closing: [m("closing-now")], // Gamma's market lists miss a market for a moment while it closes
+    huge: [...Array(25).keys()].map((i) => m(`h${i}`)),
+  };
+  const serve = () => {
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      asked.push(url);
+      const q = new URL(url).searchParams, slug = q.get("slug")!;
+      if (url.includes("/events?")) return new Response(JSON.stringify(events[slug] ? [{ slug, markets: events[slug] }] : []));
+      if (url.includes("/markets?")) return new Response(JSON.stringify(Object.values(events).flat().filter((x) => (!slug || x.slug === slug) && x.slug !== "closing-now" && String(x.closed) === q.get("closed"))));
+      return new Response(JSON.stringify({ data: [] }));
+    });
+    return asked;
+  };
+
+  it.each([
+    ["by-march", "by-march"],
+    ["https://polymarket.com/market/by-march", "by-march"],
+    ["https://polymarket.com/event/ladder/by-march?tid=17#comments", "by-march"],
+    ["polymarket.com/uk/event/ladder/by-march/", "by-march"],
+    ["https://polymarket.com/uk/event/ladder?marketSlug=by-march&outcomeIndex=1", "by-march"],
+    ["https://polymarket.com/event/ladder/by-may", "by-may"], // picked, so finished is fine
+    ["https://polymarket.com/event/single", "only"],
+    ["single", "only"],
+    ["https://polymarket.com/sports/nfl/game?outcomeIndex=1", "a-vs-b"], // who wins, not the side bets
+    ["https://polymarket.com/esports/cs2/some-cup/game", "a-vs-b"],
+    ["https://polymarket.com/event/past", "past"],
+    ["https://polymarket.com/event/renamed", "new-date"],
+    ["https://polymarket.com/event/closing", "closing-now"],
+    ["https://polymarket.com/event/renamed/renamed", "renamed"],
+    ["renamed", "renamed"],
+    ["https://polymarket.com/sports/nfl/by-march", "by-march"], // not an event after all
+  ])("%s is the market %s", async (ref, slug) => {
+    serve();
+    expect((await market(ref, 5000))?.slug).toBe(slug);
+  });
+
+  it("offers the open markets of an event, busiest first, instead of guessing", async () => {
+    serve();
+    await expect(market("https://polymarket.com/event/ladder", 5000)).rejects
+      .toThrow('"ladder" is an event with 3 markets. Ask again with one of their slugs: by-june, by-march, ladder');
+    await expect(smartMoney({ minUsd: 10_010, limit: 10, slug: "https://polymarket.com/event/ladder" })).rejects.toBeInstanceOf(SeveralMarkets);
+    await expect(market("https://polymarket.com/sports/epl/soccer", 5000)).rejects.toThrow(/3 markets.* home, draw, away$/);
+    await expect(market("https://polymarket.com/event/huge", 5000)).rejects.toThrow(/25 markets.* h0, .*h19 and 5 more$/);
+  });
+
+  it("finds nothing, rather than some random market, when no slug is left", async () => {
+    const asked = serve();
+    for (const ref of ["?", " ", "/", "#comments"]) await expect(market(ref, 5000)).resolves.toBeNull();
+    expect(asked).toEqual([]);
+    await expect(market("https://polymarket.com/", 5000)).resolves.toBeNull();
+  });
+
+  it("reports the market itself, not the link it was asked with", async () => {
+    serve();
+    expect((await smartMoney({ minUsd: 10_011, limit: 10, slug: "https://polymarket.com/event/single" }))!.market).toBe("only");
   });
 });
 

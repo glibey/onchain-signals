@@ -9,7 +9,7 @@
 |---|---|---|---|
 | GET | `/v1/markets/movers?window=1d\|1w&limit=&minVolume=` | $0.01 | ринки з найбільшими рухами ціни |
 | GET | `/v1/whales?min=&limit=&includeClosed=` | $0.02 | великі угоди на відкритих ринках + net-потік грошей китів |
-| GET | `/v1/market/{slug}?min=` | $0.01 | ринок: ціни, спред, ліквідність, потік китів, сигнали |
+| GET | `/v1/market/{slug}?min=` | $0.01 | ринок за slug або посиланням polymarket.com (URL-encoded): ціни, спред, ліквідність, потік китів, сигнали |
 | GET | `/`, `/.well-known/x402`, `/health` | free | каталог і ціни |
 
 Без оплати платні ендпоінти відповідають `402 Payment Required` з інструкцією в заголовку `payment-required`.

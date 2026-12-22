@@ -75,7 +75,7 @@ async function paidCall(tool: string, path: string) {
   if (!res.ok) {
     const body = await res.text();
     const reason = res.headers.get("payment-required");
-    const why = reason ? JSON.parse(Buffer.from(reason, "base64").toString("utf8")).error : body.slice(0, 300);
+    const why = reason ? JSON.parse(Buffer.from(reason, "base64").toString("utf8")).error : body.slice(0, 2000);
     return fail(`Payment or request failed (HTTP ${res.status}): ${why}`);
   }
   const pr = res.headers.get("payment-response");

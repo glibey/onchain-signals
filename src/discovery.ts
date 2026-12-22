@@ -140,7 +140,7 @@ export function openApi(base: string) {
         responses: {
           "200": { description: "Result (JSON).", content: { "application/json": { example: t.example.output } } },
           "402": { description: "Payment required. The PAYMENT-REQUIRED header carries the x402 payment requirements; pay and retry with a PAYMENT-SIGNATURE header." },
-          "404": { description: "Unknown market or wallet. Not charged." },
+          "404": { description: "Unknown market or wallet, or an event with several markets (the message lists their slugs). Not charged." },
           "502": { description: "Upstream error. Not charged." },
         },
       },
