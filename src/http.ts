@@ -8,6 +8,9 @@ export class UpstreamError extends Error {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// Without a name of our own, requests go out as "node", and Polymarket answers 429 to every position request from it.
+const HEADERS = { accept: "application/json", "user-agent": "onchain-signals" };
+
 /** GET JSON with a per-attempt timeout; retries network errors and 5xx with backoff. Not 429: Polymarket's refusals outlast any backoff. */
 export async function getJson<T = unknown>(
   url: string,
@@ -17,7 +20,7 @@ export async function getJson<T = unknown>(
   for (let attempt = 0; attempt <= retries; attempt++) {
     if (attempt) await sleep(backoffMs * 2 ** (attempt - 1));
     try {
-      const res = await fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
+      const res = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(timeoutMs) });
       if (res.ok) return (await res.json()) as T;
       last = new UpstreamError(`upstream ${res.status} for ${new URL(url).pathname}`, res.status);
       if (res.status < 500) break;

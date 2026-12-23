@@ -6,10 +6,12 @@
 // stay out of the CLOSED list. This compares both ways of counting for the month's highest-volume traders.
 const API = "https://data-api.polymarket.com/v2";
 const N = Number(process.argv[2] ?? 50);
+// Node's default name, "node", gets a 429 for every position request.
+const headers = { "user-agent": "win-rate-bias" };
 
 async function get(path) {
   for (let i = 0; ; i++) {
-    const res = await fetch(API + path, { signal: AbortSignal.timeout(15_000) });
+    const res = await fetch(API + path, { headers, signal: AbortSignal.timeout(15_000) });
     if (res.ok) return res.json();
     if (i === 3 || (res.status !== 429 && res.status < 500)) throw new Error(`HTTP ${res.status} for ${path}`);
     await new Promise((r) => setTimeout(r, 500 * 2 ** i));

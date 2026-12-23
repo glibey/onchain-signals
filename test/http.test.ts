@@ -27,6 +27,14 @@ describe("getJson", () => {
     expect(f).toHaveBeenCalledTimes(3);
   });
 
+  it("asks under its own name, because Polymarket refuses Node's default one", async () => {
+    const f = vi.fn().mockResolvedValue(json({}));
+    vi.stubGlobal("fetch", f);
+    await getJson("https://x.test/a");
+    const [url, init] = f.mock.calls[0];
+    expect(new Request(url, init).headers.get("user-agent")).toBe("onchain-signals");
+  });
+
   it("times out a hung request", async () => {
     vi.stubGlobal("fetch", (_u: string, init: RequestInit) =>
       new Promise((_, rej) => init.signal!.addEventListener("abort", () => rej(init.signal!.reason))));
