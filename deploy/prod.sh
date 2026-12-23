@@ -26,9 +26,13 @@ run_remote() {
 }
 
 health() {
-  local url="https://$DOMAIN/health"
+  local url="https://$DOMAIN/health" body
   for _ in $(seq 1 20); do
-    if curl -fsS --max-time 5 "$url" >/dev/null 2>&1; then echo "✔ healthy: $url"; return 0; fi
+    if body=$(curl -fsS --max-time 5 "$url" 2>/dev/null); then
+      echo "✔ up: $url"
+      [[ $body == *'"ok":true'* ]] || echo "⚠ but not everything works: $body"
+      return 0
+    fi
     sleep 3
   done
   echo "✖ not healthy: $url (see: npm run prod logs)"; return 1

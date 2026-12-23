@@ -332,6 +332,15 @@ async function traderRecords(wallets: string[]) {
   });
 }
 
+const KNOWN_TRADER = "0x56687bf447db6ffa42ffe2204a05edaa20f55839"; // most profitable of all time, so its positions will not go away
+
+/** Fails when Polymarket does not hand out positions, which every trader report is made of. It can refuse only those and answer the rest. */
+export async function checkTraderRecords() {
+  const url = `${DATA}/positions?user=${KNOWN_TRADER}&status=CLOSED&sort_by=TIMESTAMP&limit=1`;
+  const { data } = await getJson<{ data?: Json[] }>(url, { timeoutMs: 4000, retries: 0 }); // /health has to answer within 5 s
+  if (!data?.length) throw new UpstreamError("upstream sent no positions");
+}
+
 /** Full profile of one wallet: track record, open book, recent trades. */
 export async function trader(wallet: string) {
   if (!isWallet(wallet)) return null;

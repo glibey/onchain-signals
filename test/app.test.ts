@@ -1,5 +1,5 @@
 // End-to-end over the Hono app: a real x402 client signs payments, a fake facilitator verifies/settles them.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wrapFetchWithPaymentFromConfig } from "@x402/fetch";
 import { createx402MCPClient } from "@x402/mcp";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -36,7 +36,11 @@ const upstream = (ok: boolean) =>
   vi.stubGlobal("fetch", async () =>
     ok ? new Response(JSON.stringify({ data: [] })) : new Response("down", { status: 500 }));
 
-afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => upstream(false)); // no test may reach the real Polymarket
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 describe("free endpoints", () => {
   it("serve the catalog", async () => {
@@ -57,6 +61,31 @@ describe("free endpoints", () => {
     expect(blocked.status).toBe(429);
     expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThan(0);
     expect((await hit("2.2.2.2")).status).toBe(200);
+  });
+
+  it("tell in /health whether Polymarket gives trader data, asking at most once a minute", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+    const polymarket = vi.fn(async () => new Response("", { status: 429 }));
+    vi.stubGlobal("fetch", polymarket);
+    const { app } = setup();
+    const health = async () => {
+      const res = await app.request("/health");
+      const { ok, traderRecords } = await res.json();
+      return [res.status, ok, traderRecords];
+    };
+    expect(await health()).toEqual([200, false, "failing: upstream 429 for /v2/positions"]);
+
+    polymarket.mockImplementation(async () => new Response(JSON.stringify({ data: [] })));
+    later(59_000);
+    expect(await health()).toEqual([200, false, "failing: upstream 429 for /v2/positions"]);
+    expect(polymarket).toHaveBeenCalledTimes(1);
+    later(1_000);
+    expect(await health()).toEqual([200, false, "failing: upstream sent no positions"]);
+
+    polymarket.mockImplementation(async () => new Response(JSON.stringify({ data: [{}] })));
+    later(60_000);
+    expect(await health()).toEqual([200, true, "ok"]);
   });
 
   it("limiter window resets after a minute", () => {

@@ -5,6 +5,7 @@ import { ExactEvmScheme } from "@x402/evm/exact/server";
 import type { FacilitatorClient } from "@x402/core/server";
 import { bazaarResourceServerExtension, declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import * as pm from "./polymarket.js";
+import { TtlCache } from "./http.js";
 import type { Ledger } from "./payments.js";
 import { TOOLS } from "./tools.js";
 import { remoteMcp, type McpOutcome } from "./remote-mcp.js";
@@ -193,7 +194,13 @@ export function createApp(o: AppOptions) {
   free.get("/.well-known/openapi.json", (c) => c.json(openApi(origin(c))));
   free.get("/.well-known/glama.json", (c) => c.json(glamaJson()));
   for (const p of ["/.well-known/agent-card.json", "/.well-known/agent.json"]) free.get(p, (c) => c.json(agentCard(origin(c))));
-  free.get("/health", (c) => c.json({ ok: true, cache: { hits: pm.cache.hits, misses: pm.cache.misses } }));
+  // The server can be fine while Polymarket refuses the data behind the trader reports, so /health asks for it, at most
+  // once a minute. The HTTP status stays 200 either way: restarting or replacing this server would not help.
+  const checks = new TtlCache(60_000, 1);
+  free.get("/health", async (c) => {
+    const traderRecords = await checks.get("traderRecords", () => pm.checkTraderRecords().then(() => "ok", (e: Error) => `failing: ${e.message}`));
+    return c.json({ ok: traderRecords === "ok", traderRecords, cache: { hits: pm.cache.hits, misses: pm.cache.misses } });
+  });
   app.route("/", free);
 
   // Paywall
